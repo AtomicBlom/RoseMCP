@@ -91,6 +91,27 @@ public sealed class SessionDirectoryTests
 	}
 
 	/// <summary>
+	/// A main checkout can have a <c>.git</c> file rather than a directory -- a submodule's checkout, whose git directory
+	/// is in its superproject's, or one cloned with <c>--separate-git-dir</c> -- and is still the main checkout, so an
+	/// editor standing in one that starts its server in a worktree is not followed either.
+	/// </summary>
+	[Test]
+	[Arguments("Shop", "Shop.git")]
+	[Arguments("Mall/Shop", "Mall/.git/modules/Shop")]
+	public void A_client_in_a_main_checkout_whose_git_directory_is_elsewhere_is_not_followed(string checkout, string gitDirectory)
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Repository.Create(root.Path, checkout, gitDirectory);
+		var worktree = repository.Worktree("card");
+
+		var directory = SessionDirectory.Following(worktree, () => repository.Main);
+
+		directory.FollowsClient.ShouldBeFalse();
+		directory.Reason.ShouldContain("main checkout", Case.Sensitive);
+		SessionDirectory.Speaks(repository.Main, worktree).ShouldBeTrue("the other way round is still the desktop case");
+	}
+
+	/// <summary>
 	/// A client that started its server in another folder of its own checkout -- a test runner starting one in a
 	/// fixture -- chose that folder, and following the client would undo the choice.
 	/// </summary>
@@ -194,11 +215,13 @@ public sealed class SessionDirectoryTests
 	private sealed class Repository
 	{
 		private readonly string _root;
+		private readonly string _gitDirectory;
 
-		private Repository(string root, string main)
+		private Repository(string root, string main, string gitDirectory)
 		{
 			_root = root;
 			Main = main;
+			_gitDirectory = gitDirectory;
 		}
 
 		public string Main { get; }
@@ -206,9 +229,23 @@ public sealed class SessionDirectoryTests
 		public static Repository Create(string root)
 		{
 			var main = Directory.CreateDirectory(Path.Combine(root, "Shop")).FullName;
-			Directory.CreateDirectory(Path.Combine(main, ".git"));
+			var gitDirectory = Directory.CreateDirectory(Path.Combine(main, ".git")).FullName;
 
-			return new Repository(root, main);
+			return new Repository(root, main, gitDirectory);
+		}
+
+		/// <summary>
+		/// A main checkout whose <c>.git</c> is a file naming its git directory elsewhere, as a submodule's checkout and
+		/// a clone made with <c>--separate-git-dir</c> have. Both paths are relative to <paramref name="root"/>.
+		/// </summary>
+		public static Repository Create(string root, string checkout, string gitDirectory)
+		{
+			var main = Directory.CreateDirectory(Path.Combine(root, checkout)).FullName;
+			var git = Directory.CreateDirectory(Path.Combine(root, gitDirectory)).FullName;
+			File.WriteAllText(Path.Combine(git, "HEAD"), "ref: refs/heads/main\n");
+			File.WriteAllText(Path.Combine(main, ".git"), $"gitdir: {Path.GetRelativePath(main, git)}\n");
+
+			return new Repository(root, main, git);
 		}
 
 		/// <summary>
@@ -217,7 +254,7 @@ public sealed class SessionDirectoryTests
 		/// </summary>
 		public string Worktree(string name, bool underMain = false)
 		{
-			var linked = Directory.CreateDirectory(Path.Combine(Main, ".git", "worktrees", name)).FullName;
+			var linked = Directory.CreateDirectory(Path.Combine(_gitDirectory, "worktrees", name)).FullName;
 			File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
 
 			var parent = underMain ? Path.Combine(Main, ".claude", "worktrees") : Path.Combine(_root, "worktrees");

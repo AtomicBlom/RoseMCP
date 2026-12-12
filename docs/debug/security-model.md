@@ -82,16 +82,22 @@ as building it, and nothing here makes that safer. Only open repositories you wo
 - **A stdio process reads its client's current directory out of the client's process.** It is how a session
   that moved into a worktree is measured from the worktree (see
   [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md)), and a relay and the
-  in-process stdio broker do it alike. On Linux it reads `/proc/<id>/cwd`. On Windows it opens the client with
+  in-process stdio broker do it alike. On Linux it reads `/proc/<id>/cwd`; on macOS it reads nothing, and the
+  session stays where the process started. On Windows it opens the client with
   `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` and reads the client's memory: the address of its process
   parameters block from its PEB, the current-directory string header in that block, and the string the header
   describes, then closes the handle. That is acceptable because of what bounds it. The process read is the one
-  that started this one -- its parent, past any shell -- and never one a request names. Its owner is the user
-  this process runs as, who can already read that memory, as can anything running as them; a process the user
-  cannot open, another user's or an elevated one, is not read, and the session stays where the process
-  started. The read is read-only and follows fixed offsets, so nothing in the client chooses what else is read.
-  What comes out is a directory path, used only where it speaks for the session: to measure the session's
-  relative paths and to name the session to the broker, as any relay's directory already was.
+  that started this one -- its parent, past any shell -- and never one a request names. Nothing checks who owns
+  it: the read relies on `OpenProcess` refusing a process the user cannot open, another user's or an elevated
+  one, which is then not read, and the session stays where the process started. A process that does open is one
+  whose memory the user could already read, as could anything running as them. The read is read-only and comes
+  in three parts: eight bytes at a fixed offset in the PEB, sixteen at a fixed offset in the block those name,
+  and the string those describe. The block's address, the string's address and its length all come from the
+  client's own memory, so the client decides where the later reads land -- but only within its own address
+  space, since the handle reads nothing of any other process, and only up to the most a sixteen-bit length
+  allows, under 64 KiB. What comes out is a directory path, used only where it speaks for the session: to
+  measure the session's relative paths and to name the session to the broker, as any relay's directory already
+  was.
 
 ## What decides which code runs
 

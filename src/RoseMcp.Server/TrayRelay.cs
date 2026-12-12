@@ -385,7 +385,7 @@ public sealed class TrayRelay : IAsyncDisposable
 
 		// Read once per call, so a retry is sent from where the call was made.
 		var origin = _directory.Current;
-		if (_introduction.Moved(origin)) IntroduceAgain();
+		if (_introduction.Stale(origin)) IntroduceAgain();
 
 		var result = await InvokeAsync(
 			(tray, token) => CancellableToolCall.InvokeAsync(
@@ -449,6 +449,9 @@ public sealed class TrayRelay : IAsyncDisposable
 			_introductionQueued = false;
 		}
 
+		RelayClient? client = null;
+		var delivered = false;
+
 		try
 		{
 			using var bounded = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -462,13 +465,18 @@ public sealed class TrayRelay : IAsyncDisposable
 				offered = Volatile.Read(ref _surface).Fingerprint;
 			}
 
-			var client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
-			if (await _upstream.IntroduceAsync(client, bounded.Token)) _introduction.Delivered(client);
+			client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
+			delivered = await _upstream.IntroduceAsync(client, bounded.Token);
 		}
 		catch (Exception exception)
 		{
 			_logger.LogDebug(exception, "Could not tell {Upstream} whom this relay serves.", _upstream.Name);
 		}
+
+		if (client is null) return;
+
+		if (delivered) _introduction.Delivered(client);
+		else _introduction.Undelivered(client);
 	}
 
 	/// <summary>

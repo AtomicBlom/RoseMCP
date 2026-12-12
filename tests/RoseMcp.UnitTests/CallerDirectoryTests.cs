@@ -15,8 +15,9 @@ namespace RoseMcp.UnitTests;
 /// Which directory a call is measured from, as the broker's call filter decides it: the directory a relay sent, else
 /// where the host reads its one caller standing at that call, else the broker's own.
 /// <para>
-/// Through the broker's own filter over pipes, as a stdio client reaches it, with a probe tool answering where the
-/// call was measured from, since a workspace tool would need a worker process this suite does not start.
+/// Through the broker's own filter over pipes, as a stdio client reaches it, with probe tools answering where the
+/// call was measured from and which solution routing chose, since a workspace tool would need a worker process this
+/// suite does not start.
 /// </para>
 /// </summary>
 public sealed class CallerDirectoryTests
@@ -80,6 +81,53 @@ public sealed class CallerDirectoryTests
 		(await Origin(client, sent: null, cancellationToken)).ShouldBe(started, "with nothing sent and nothing to read, the broker's own directory answers");
 	}
 
+	/// <summary>
+	/// A worktree nested in its repository and removed under a session leaves nothing below the session but the main
+	/// checkout above it. Resolving from the removed directory would walk up to that checkout's solution and answer from
+	/// a copy of the code the session is not in, so the call is refused with where it stands and that it has gone.
+	/// </summary>
+	[Test]
+	public async Task A_session_in_a_removed_nested_worktree_is_told_so_rather_than_answered_from_the_main_checkout(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		var solution = Path.Combine(repository, "Shop.slnx");
+		await File.WriteAllTextAsync(solution, "<Solution />", cancellationToken);
+		var removed = Path.Combine(repository, ".claude", "worktrees", "card");
+
+		await using var broker = await Broker.StartAsync(repository, callerDirectory: null, cancellationToken);
+		await using var client = await broker.ConnectAsync(cancellationToken);
+
+		(await Workspace(client, sent: repository, creating: null, cancellationToken)).ShouldBe((solution, false));
+
+		var (text, isError) = await Workspace(client, sent: removed, creating: null, cancellationToken);
+		isError.ShouldBeTrue(text);
+		text.ShouldContain(removed);
+		text.ShouldContain("does not exist");
+	}
+
+	/// <summary>
+	/// A file a call will create is routed by the nearest directory above it that exists, which under a removed
+	/// worktree is the checkout it was nested in. It is refused instead, the same as a bare call, whether the session's
+	/// directory came from a relay or from the host reading its one caller.
+	/// </summary>
+	[Test]
+	public async Task A_new_file_under_a_removed_worktree_is_not_routed_to_the_checkout_above_it(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		await File.WriteAllTextAsync(Path.Combine(repository, "Shop.slnx"), "<Solution />", cancellationToken);
+		var removed = Path.Combine(repository, ".claude", "worktrees", "card");
+
+		await using var broker = await Broker.StartAsync(repository, () => removed, cancellationToken);
+		await using var client = await broker.ConnectAsync(cancellationToken);
+
+		var (text, isError) = await Workspace(client, sent: null, creating: Path.Combine("src", "Basket.cs"), cancellationToken);
+		isError.ShouldBeTrue(text);
+		text.ShouldContain(removed);
+		text.ShouldContain("does not exist");
+	}
+
 	private static async Task<string> Origin(McpClient client, string? sent, CancellationToken cancellationToken)
 	{
 		var result = await CancellableToolCall.InvokeAsync(
@@ -88,14 +136,33 @@ public sealed class CallerDirectoryTests
 		return string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
 	}
 
-	/// <summary>Where the call it answers is measured from.</summary>
+	private static async Task<(string Text, bool IsError)> Workspace(
+		McpClient client, string? sent, string? creating, CancellationToken cancellationToken)
+	{
+		var result = await CancellableToolCall.InvokeAsync(
+			client,
+			Probe.RoutedName,
+			new Dictionary<string, object?> { ["creating"] = creating },
+			progress: null,
+			cancellationToken,
+			originDirectory: sent);
+
+		return (string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text)), result.IsError ?? false);
+	}
+
+	/// <summary>Where the call it answers is measured from, and which workspace it would be routed to.</summary>
 	[McpServerToolType]
-	public sealed class Probe(CallerPaths paths)
+	public sealed class Probe(CallerPaths paths, WorkspaceManager workspaces)
 	{
 		public const string Name = "probe_origin";
+		public const string RoutedName = "probe_workspace";
 
 		[McpServerTool(Name = Name), Description("The directory this call's relative paths are measured from.")]
 		public string Origin() => paths.Origin;
+
+		[McpServerTool(Name = RoutedName), Description("The solution this call would be answered from.")]
+		public string Routed([Description("A file the call would create.")] string? creating = null) =>
+			workspaces.WorkspaceFor(WorkspaceHints.ForNewFile(null, paths.Of(creating)));
 	}
 
 	/// <summary>A broker serving MCP over pipes, as a stdio host serves its one client, with the probe beside its tools.</summary>

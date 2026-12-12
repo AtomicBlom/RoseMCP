@@ -167,6 +167,62 @@ public sealed class RelayIntroductionTests
 			.ShouldNotBeNullOrEmpty("the broker still shows the folder before the move, so the next call says where the session is");
 	}
 
+	/// <summary>
+	/// A first introduction the broker did not take leaves it holding nothing for the session, so the next call
+	/// introduces it again rather than waiting for the session to move or the relay to reconnect.
+	/// </summary>
+	[Test]
+	public async Task A_first_introduction_the_broker_did_not_take_is_tried_again_at_the_next_call(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var started = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+
+		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
+		var upstream = new FakeUpstream(broker) { IntroductionsRefused = true };
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(started), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var front = await RelayFront.OpenAsync(relay, RelayFront.Options("claude-code", "2.1.300"), cancellationToken);
+
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+		await UntilAsync(() => !upstream.Refused.IsEmpty, cancellationToken);
+
+		upstream.IntroductionsRefused = false;
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+
+		(await FirstAsync(upstream, cancellationToken)).Client.WorkingDirectory
+			.ShouldBe(started, "the broker took nothing the first time, so the next call introduces the session");
+	}
+
+	/// <summary>
+	/// A broker that refuses an introduction refuses it every time, so one directory is tried a few times in a row
+	/// and then not at every call, which would send it and log it again with each one. A move tries again, and so does
+	/// a delivery, which starts the count over.
+	/// </summary>
+	[Test]
+	public async Task An_introduction_the_broker_never_takes_is_tried_a_few_times_rather_than_at_every_call(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var started = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		var moved = Path.Combine(root.Path, "card");
+		var introduction = new ClientIntroduction(CallSession.Mint(), SessionDirectory.Fixed(started), null, () => null, NullLogger.Instance);
+		var refused = await introduction.GatherAsync(null, null, cancellationToken);
+
+		introduction.Stale(started).ShouldBeFalse("nothing has been tried, and the first introduction says where the session is");
+
+		for (var tries = 1; tries < ClientIntroduction.MostTriesPerDirectory; tries++)
+		{
+			introduction.Undelivered(refused);
+			introduction.Stale(started).ShouldBeTrue($"refused {tries} times");
+		}
+
+		introduction.Undelivered(refused);
+		introduction.Stale(started).ShouldBeFalse("refused every time it was tried");
+		introduction.Stale(moved).ShouldBeTrue("the session moved on");
+
+		introduction.Delivered(refused);
+		introduction.Stale(started).ShouldBeFalse("the broker holds where the session stands");
+		introduction.Stale(moved).ShouldBeTrue("and a move from there is still told");
+	}
+
 	/// <summary>What the relay knows before its client has asked anything: its folder, its label and its client's process.</summary>
 	[Test]
 	public async Task The_facts_from_the_machine_are_known_before_the_client_speaks(CancellationToken cancellationToken)

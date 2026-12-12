@@ -4,9 +4,10 @@
 its client's process stands in at that call, read from the process: `/proc/<id>/cwd` on Linux, and on
 Windows the current directory in the process's parameters block. It is followed only where it speaks
 for the session, which the relay decides once, when it starts: the client's directory then was the
-relay's own, or a linked worktree of the same repository. Otherwise the directory the client started the
-relay in names the session throughout, as before. A followed directory that cannot be read, or no
-longer exists, keeps the session where it was last read standing. `SessionDirectory` holds the rule, and
+relay's own, or a linked worktree of the same repository other than the checkout the relay started in.
+Otherwise the directory the client started the relay in names the session throughout, as before. A
+followed directory that cannot be read, or no longer exists, keeps the session where it was last read
+standing, and a call measured from a directory that no longer exists is refused, saying so. `SessionDirectory` holds the rule, and
 a stdio broker hosted in the same process -- with no tray, under `--no-relay`, or off Windows -- follows it too,
 through `BrokerOptions.CallerDirectory`. The relay says in its log, once, whether it follows its client,
 which process it found, where that stood, and why.
@@ -35,21 +36,27 @@ be launched in rather than the one it has open. A client whose directory was the
 is one that started the relay where it stood, so its directory is its session's. A client standing in
 a linked worktree of the relay's repository is the desktop case: a worktree made for the session, of
 the project its servers were started in. A linked worktree is made for a piece of work, so a process
-standing in one stands there for it. A main checkout is not: an editor launched from one that starts
-its servers in a worktree chose the worktree, and following it would send every call from the main
-checkout -- the failure above, turned around. The same repository is not enough either: a client in
-the relay's own checkout that started the relay in another folder of it -- a test runner starting a
-server in a fixture -- chose that folder. Anything else is left alone, because a wrong directory is a
-confident answer from the wrong compilation, where the relay's directory is at worst one the session
-started in.
+standing in one stands there for it. It is known by its git directory's `commondir` file, which only a
+linked worktree's git directory has; a `.git` file is not enough, since a submodule's checkout and a
+clone made with `--separate-git-dir` have one too, and each is its repository's main checkout. A main
+checkout does not speak for the session: an editor launched from one that starts its servers in a
+worktree chose the worktree, and following it would send every call from the main checkout -- the
+failure above, turned around. The same repository is not enough either: a client anywhere in the
+checkout the relay started in, main or linked, that started the relay in another folder of it -- a test
+runner starting a server in a fixture -- chose that folder. Anything else is left alone, because a
+wrong directory is a confident answer from the wrong compilation, where the relay's directory is at
+worst one the session started in.
 
 **Why a directory that has gone is kept.** A worktree can be removed while a session stands in it.
 Falling back to where the relay started then sends every call from the main checkout, without saying
 so, and a relative write lands in the main checkout's copy of the file. Keeping the last directory sends
 the calls from where the session last stood, and the broker keeps an origin that does not exist rather
 than replacing it with its own directory -- which, for a broker a relay started, is the checkout the
-relay started in. A call that needs a solution there is told none is near a directory that does not
-exist, which is the truth and says what to do.
+relay started in. A call measured from it that needs a solution is refused before one is looked for,
+saying the directory the session stands in does not exist, and so is a file the call would create
+under it: looking would walk up from the directory that has gone to whatever solution is above it,
+which for a worktree nested in its repository is the main checkout's. The refusal is the truth and
+says what to do.
 
 **Alternatives that lost.**
 

@@ -79,6 +79,13 @@ Read before changing analyzer loading, `RoseMcp.XamlStubs`, or anything handing 
   left alone and the worker asks the finished compilation: where every one has an
   `InitializeComponent` a generated file declares, `XamlCompiledElsewhere` names that generator and
   `xaml-no-dialect` is not raised. One class nothing compiles keeps the reason.
+  <br>
+  **Nor where the project has no code-behind for it.** The markup an SDK-style project holds is found by
+  globbing its folder, so a test project's fixtures for builds of their own come in with it, though its
+  `Compile` items leave their code out. Their classes are declared nowhere in the project, so nothing
+  calls an `InitializeComponent` or a named element that is not there, and there are no false errors
+  to warn about. The worker counts the classes the project's own source declares
+  (`XamlCompiledElsewhere.Declaring`), and `xaml-no-dialect` is raised only where that is more than none.
 - **Never hand Roslyn a custom `AnalyzerReference`.** Its serializer switches on the concrete type --
   `AnalyzerFileReference`, `AnalyzerImageReference`, and an interface nested inside an internal class
   -- and throws `Unexpected value` on everything else. It checksums a project's analyzer references

@@ -83,6 +83,22 @@ public sealed class XamlItemReaderTests
 		project.Read().ShouldBe(["Shared/Theme.xaml"]);
 	}
 
+	/// <summary>
+	/// A folder that cannot be read -- one a build deleted mid-walk, here a link to a folder that is gone -- costs only
+	/// its own markup. The read path asks this on every read that finds a page, and an exception escaping it fails that
+	/// read.
+	/// </summary>
+	[Test]
+	public void Passes_over_a_folder_it_cannot_read()
+	{
+		using var project = new StagedProject("<Project Sdk=\"Microsoft.NET.Sdk\" />");
+		project.Write("Views/MainView.xaml");
+		project.LinkToNothing("Views/Gone");
+		project.Write("Zones/ZoneView.xaml");
+
+		project.Read().ShouldBe(["Views/MainView.xaml", "Zones/ZoneView.xaml"]);
+	}
+
 	/// <summary>A project file in a temp folder, with markup written beneath it and read back relative to it.</summary>
 	private sealed class StagedProject : IDisposable
 	{
@@ -97,6 +113,14 @@ public sealed class XamlItemReaderTests
 			var path = Path.Combine(_root, relativePath);
 			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 			File.WriteAllText(path, "<UserControl />");
+		}
+
+		/// <summary>A directory link whose target is deleted, so the folder is listed and cannot be opened.</summary>
+		public void LinkToNothing(string relativePath)
+		{
+			var target = Directory.CreateDirectory(Path.Combine(_root, "Target")).FullName;
+			Directory.CreateSymbolicLink(Path.Combine(_root, relativePath), target);
+			Directory.Delete(target);
 		}
 
 		public string[] Read() =>

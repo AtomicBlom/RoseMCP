@@ -11,7 +11,11 @@ public sealed record RestoreReport
 	/// <summary>Null when restore did not run, so a skipped restore never reads as a failure.</summary>
 	public bool? Succeeded { get; init; }
 
-	/// <summary>Tail of the restore output, present only on failure.</summary>
+	/// <summary>
+	/// Tail of the restore output, present only on failure. Where projects were restored on their own after the
+	/// solution's restore failed, the end of what each that failed printed, then the solution's own, held under a few
+	/// thousand characters with any section left out named.
+	/// </summary>
 	public string? Output { get; init; }
 
 	/// <summary>
@@ -38,13 +42,16 @@ public sealed record RestoreReport
 	/// <para>
 	/// A solution's restore stops at the first project it cannot take -- one targeting a platform whose workload is
 	/// not installed fails it with <c>NETSDK1147</c> -- and leaves every other project behind it unrestored, though
-	/// each restores on its own. So when the solution's restore fails, each project it left stale is restored on its
-	/// own, and only those that fail that too are listed here: they and nothing else are missing their packages.
+	/// each restores on its own. So when the solution's restore fails, each project it left stale, and each one its
+	/// errors name, is restored on its own, and only those that fail that too are listed here. A project naming no
+	/// SDK is not tried unless an error names it, and the pass stops trying at a time budget; <see cref="Reason"/>
+	/// says which those were, and any of them with no restore output is in <see cref="Unrestored"/> rather than here.
 	/// </para>
 	/// <para>
-	/// Empty where the solution's restore succeeded, where every project then restored on its own (and
-	/// <see cref="Succeeded"/> is true), and where a package source could not be reached, since then no project can
-	/// restore and the failure belongs to the solution rather than to any project in it.
+	/// Empty where the solution's restore succeeded, where every project tried then restored on its own (and
+	/// <see cref="Succeeded"/> is true), and where the solution's restore failed on something no project accounts
+	/// for -- a package source that could not be reached, or an error in the solution file itself -- since then the
+	/// failure belongs to the solution rather than to any project in it.
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<string> Failed { get; init; } = [];

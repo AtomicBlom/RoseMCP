@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup>
+    <SharedThroughSolutionDir>true</SharedThroughSolutionDir>
+  </PropertyGroup>
+</Project>

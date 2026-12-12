@@ -596,41 +596,76 @@ public static partial class WorkspaceStatusReporter
 
 	/// <summary>
 	/// The reason for a solution whose restore failed and whose projects were then restored one at a time, naming
-	/// the ones that failed that too. Only those are missing their packages, so the reason covers them rather than
-	/// the solution, and says what they failed on, since that is usually a workload or a platform rather than code.
+	/// the ones that failed that too. Those are the projects whose packages may be missing, so the reason covers
+	/// them rather than the solution, and says what they failed on, since that is usually a workload or a platform
+	/// rather than code. It says nothing of the other projects: <see cref="UnrestoredReason"/> covers any of them
+	/// that still have no restore output.
 	/// </summary>
 	public static string FailedRestoreReason(RestoreReport restore)
 	{
 		var codes = RestoreErrorCodes(restore.Output).ToArray();
 		var on = codes.Length > 0 ? $" ({string.Join(", ", codes)})" : string.Empty;
 		var names = restore.Failed.Select(Path.GetFileNameWithoutExtension).OfType<string>();
+		var one = restore.Failed.Count == 1;
 
 		return $"Restore failed for {Count(restore.Failed.Count, "project", "projects")}{on}: {Name(names)}. "
-			+ "Every other project was restored on its own, so only these are missing their packages, and the "
-			+ "errors in them describe that rather than their code. restore.output says why each failed.";
+			+ $"Restored on {(one ? "its" : "their")} own after the solution's restore failed, {(one ? "it" : "each")} failed again, "
+			+ $"so {(one ? "its" : "their")} packages may be missing or out of date, and errors in {(one ? "it" : "them")} can describe "
+			+ $"that rather than {(one ? "its" : "their")} code. restore.output says why.";
 	}
 
 	/// <summary>
 	/// The one reason covering projects left with no restore output, or null when none were.
 	/// <para>
-	/// Separate from the restore-failed reason and reached only when that one did not fire: a restore
-	/// that failed explains itself and its output is the actionable part. This is the other case, and
-	/// the one worth having -- restore reporting success while most of the solution is unrestored,
-	/// which is what <c>dotnet restore</c> does to a solution of non-SDK projects.
+	/// Separate from the restore-failed reason: a restore that failed explains itself and its output is the
+	/// actionable part. This is the other case, and the one worth having -- restore reporting success while most
+	/// of the solution is unrestored, which is what <c>dotnet restore</c> does to a solution of non-SDK projects.
+	/// Where the restore-failed reason names the projects whose own restore failed, this covers the rest that have
+	/// no restore output, which that reason does not; where it blocks the whole solution, it covers them already
+	/// and this is not asked.
 	/// </para>
 	/// </summary>
 	public static string? UnrestoredReason(RestoreReport? restore)
 	{
-		if (restore?.Unrestored is not { Count: > 0 } unrestored) return null;
+		if (restore is null || UnrestoredBeyondFailed(restore) is not { Count: > 0 } unrestored) return null;
 
-		var lead = restore.Ran ? "Restore reported success, but" : "Restore did not run, and";
+		var lead = restore switch
+		{
+			{ Ran: false } => "Restore did not run, and",
+			{ Failed.Count: > 0 } => $"Besides the {Count(restore.Failed.Count, "project", "projects")} whose own restore failed,",
+			_ => "Restore reported success, but",
+		};
+
+		var tried = restore.Failed.Count > 0 ? " restore.reason says which were not restored on their own, and why." : string.Empty;
 
 		return $"{lead} {Count(unrestored.Count, "project has", "projects have")} no restore output: "
 			+ $"{Name(unrestored)}. Their package references resolve to nothing, so the types, analyzers and "
 			+ "generators those packages carry are all absent, and the errors that follow describe everything "
 			+ "except the cause. 'dotnet restore' passes over projects it does not understand -- non-SDK csproj, "
-			+ "which is every UWP one -- and exits 0 regardless; restore those with MSBuild. restore.unrestored "
-			+ "lists them.";
+			+ "which is every UWP one -- and exits 0 regardless; restore those with MSBuild."
+			+ $"{tried} restore.unrestored lists them.";
+	}
+
+	/// <summary>
+	/// The projects with no restore output that the restore-failed reason does not already name, by file name.
+	/// </summary>
+	private static IReadOnlyList<string> UnrestoredBeyondFailed(RestoreReport restore) =>
+		[.. restore.Unrestored.Except(restore.Failed, StringComparer.OrdinalIgnoreCase)];
+
+	/// <summary>
+	/// Whether every project the solution loaded is one whose own restore failed, so no answer escapes it and the
+	/// reason blocks answers as a solution's failure does, though it names the projects.
+	/// </summary>
+	private static bool FailedEveryProject(RestoreReport restore, IReadOnlyList<ProjectStatus> projects)
+	{
+		var failed = restore.Failed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var files = projects
+			.Select(project => Path.GetFileName(project.FilePath))
+			.Where(file => file.Length > 0)
+			.Distinct(StringComparer.OrdinalIgnoreCase)
+			.ToArray();
+
+		return files.Length > 0 && files.All(failed.Contains);
 	}
 
 	/// <summary>
@@ -973,23 +1008,7 @@ public static partial class WorkspaceStatusReporter
 				NamesSdk(project.FilePath))),
 	];
 
-	private static bool NamesSdk(string? projectFile)
-	{
-		if (string.IsNullOrEmpty(projectFile) || !File.Exists(projectFile)) return true;
-
-		try
-		{
-			return ProjectItemStyle.NamesSdk(File.ReadAllText(projectFile));
-		}
-		catch (IOException)
-		{
-			return true;
-		}
-		catch (UnauthorizedAccessException)
-		{
-			return true;
-		}
-	}
+	private static bool NamesSdk(string? projectFile) => ProjectItemStyle.FileNamesSdk(projectFile);
 
 	/// <summary>The words MSBuild opens an unresolved reference with, which is what <see cref="UnresolvedReference"/> matches.</summary>
 	private const string UnresolvedMarker = "Cannot resolve Assembly or Windows Metadata file";
@@ -1035,17 +1054,19 @@ public static partial class WorkspaceStatusReporter
 	private static partial Regex ProcessedProject();
 
 	/// <summary>
-	/// The NuGet and SDK error codes a failed restore's output names, each once: what a failed restore is about,
-	/// so a restore accepted as failing on an unreachable feed is not taken to cover one that fails on a missing
-	/// package, or on a workload that is not installed (<c>NETSDK1147</c>). Empty where the output names none, and
-	/// the reason is then about its own wording.
+	/// The NuGet and SDK error codes a failed restore's output names on its error lines, each once: what a failed
+	/// restore is about, so a restore accepted as failing on an unreachable feed is not taken to cover one that
+	/// fails on a missing package, or on a workload that is not installed (<c>NETSDK1147</c>). Warnings are left
+	/// out -- a restore that succeeds writes <c>NU1603</c> and <c>NETSDK1138</c> as readily as one that fails, and a
+	/// code that did not fail it is not what it is about. Empty where the output names none, and the reason is then
+	/// about its own wording.
 	/// </summary>
 	public static IEnumerable<string> RestoreErrorCodes(string? output) =>
 		string.IsNullOrEmpty(output)
 			? []
-			: NuGetErrorCode().Matches(output).Select(match => match.Value).Distinct(StringComparer.OrdinalIgnoreCase);
+			: NuGetErrorCode().Matches(output).Select(match => match.Groups["code"].Value).Distinct(StringComparer.OrdinalIgnoreCase);
 
-	[GeneratedRegex(@"\b(?:NU|NETSDK)\d{4}\b", RegexOptions.CultureInvariant)]
+	[GeneratedRegex(@"\berror[ \t]+(?<code>(?:NU|NETSDK)\d{4})\b", RegexOptions.CultureInvariant)]
 	private static partial Regex NuGetErrorCode();
 
 	private static IReadOnlyList<WorkspaceReason> CollectDegradedReasons(
@@ -1058,30 +1079,41 @@ public static partial class WorkspaceStatusReporter
 	{
 		var reasons = new List<WorkspaceReason>();
 
-		if (restore is { Ran: true, Succeeded: false, Failed.Count: > 0 })
+		var restoreFailed = restore is { Ran: true, Succeeded: false };
+		var projectsFailed = restoreFailed && restore!.Failed.Count > 0;
+
+		if (projectsFailed)
 		{
+			// Some projects' rather than the solution's, unless it is every project's.
+			var effect = FailedEveryProject(restore!, projects) ? HealthEffect.BlocksAnswers : HealthEffect.MayAffectSomeProjects;
+
 			reasons.Add(WorkspaceReason.Of(
 				ReasonKinds.RestoreFailed,
-				HealthEffect.MayAffectSomeProjects,
-				FailedRestoreReason(restore),
-				restore.Failed.Select(Path.GetFileNameWithoutExtension).OfType<string>()));
+				effect,
+				FailedRestoreReason(restore!),
+				restore!.Failed.Select(Path.GetFileNameWithoutExtension).OfType<string>()));
 		}
-		else if (restore is { Ran: true, Succeeded: false })
+		else if (restoreFailed)
 		{
 			reasons.Add(WorkspaceReason.Of(
 				ReasonKinds.RestoreFailed,
 				HealthEffect.BlocksAnswers,
 				"Restore failed, so the design-time build could not resolve references or analyzers. "
 					+ "Run dotnet restore and inspect the output.",
-				subjects: RestoreErrorCodes(restore.Output)));
+				subjects: RestoreErrorCodes(restore!.Output)));
 		}
-		else if (UnrestoredReason(restore) is { } unrestored)
+
+		// A solution's failure that no project took on blocks every answer and so covers the unrestored projects
+		// already. Otherwise each one with no restore output is covered, and the ones whose own restore failed are
+		// covered above.
+		var coveredBySolution = restoreFailed && !projectsFailed;
+		if (!coveredBySolution && UnrestoredReason(restore) is { } unrestored)
 		{
 			reasons.Add(WorkspaceReason.Of(
 				ReasonKinds.Unrestored,
 				HealthEffect.MayAffectSomeProjects,
 				unrestored,
-				restore!.Unrestored.Select(Path.GetFileNameWithoutExtension).OfType<string>()));
+				UnrestoredBeyondFailed(restore!).Select(Path.GetFileNameWithoutExtension).OfType<string>()));
 		}
 
 		if (WrongPlatformSuspicion(build, workspaceDiagnostics) is { } platform)

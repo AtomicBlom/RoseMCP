@@ -239,11 +239,21 @@ Read before adding a tool, adding a field to a result, or changing an error path
   first project it cannot take -- a platform whose workload is not installed, `NETSDK1147` -- and
   writes every other project nothing, though each restores on its own. Reported as the solution's
   failure, that blocks every answer, names no project, and leaves the rest without their packages, so
-  their errors describe the missing restore rather than their code. So `RestoreRunner` restores each
-  stale project on its own once the solution's restore fails, and `restore.failed` lists the ones that
-  fail that too; the reason then covers those projects by name, as `MayAffectSomeProjects`, and says
-  the codes they failed on. A package source that cannot be reached (`NU1301`) fails every project
-  alike, so it stops the pass and stays the solution's reason.
+  their errors describe the missing restore rather than their code. So `RestoreRunner` restores on its
+  own each project the failed restore left stale or named on an error line -- the project that broke it
+  can hold an assets file newer than its inputs, and left out it is never tried and the restore reads
+  as a success -- and `restore.failed` lists the ones that fail that too; the reason then covers those
+  projects by name, as `MayAffectSomeProjects` unless they are every project, says the codes their
+  errors carry (warnings name codes too, and say nothing about why a restore failed), and any other
+  project with no restore output keeps the unrestored reason. Each runs as the solution's restore
+  would run it, from the solution's folder and with `SolutionDir` and its siblings set: a
+  `Directory.Build.props` built on `$(SolutionDir)` fails every project restored without them, and
+  the folder decides which `global.json` picks the SDK. A failure no project accounts for -- a package
+  source that cannot be reached (`NU1301`), or the solution file's own error -- fails every project
+  alike, so the pass is not tried and it stays the solution's reason. A project that cannot restore
+  fails the solution's restore on every load, so the pass is bounded: it passes over projects naming
+  no SDK, which `dotnet restore` writes nothing for, stops at a time budget, and counts a restore that
+  times out as that project's failure.
 - **A fixer that declines is the same as no fixer.** `rose_list_code_fixes` dropped a diagnostic
   whose providers offered nothing from `fixes` and from `unfixableIds` both, so it disappeared from
   the answer entirely -- which is exactly what the second list exists to prevent. CS0103 is what

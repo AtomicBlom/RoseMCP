@@ -201,9 +201,9 @@ public sealed class EvaluationInputs
 	/// one is not in it.
 	/// </para>
 	/// <para>
-	/// Null where the project's globs cannot be read, and a framework whose evaluation fails keeps the project's
-	/// answer: either way the caller is left with an answer no worse than the project's text, and the load,
-	/// which the design-time build has already completed, goes on.
+	/// Null where the project's globs cannot be read, and a framework whose evaluation fails has no answer, nor does
+	/// the project of one that names frameworks (<see cref="ProjectSources.From"/>): either way the caller falls back
+	/// to the project's text, and the load, which the design-time build has already completed, goes on.
 	/// </para>
 	/// </summary>
 	private static ProjectSources? SourcesOf(
@@ -255,16 +255,13 @@ public sealed class EvaluationInputs
 			{
 				logger.LogWarning(
 					exception,
-					"Could not evaluate {Project} for {Framework}; the project's own Compile items answer for it.",
+					"Could not evaluate {Project} for {Framework}; its project file decides which new files that framework compiles.",
 					project.FullPath,
 					framework);
 			}
 		}
 
-		var onlyOne = named.Length == 1 && frameworks.ContainsKey(named[0]);
-		if (onlyOne) return new ProjectSources(frameworks[named[0]], new Dictionary<string, CompileGlobs>());
-
-		return new ProjectSources(own, frameworks);
+		return ProjectSources.From(own, named, frameworks);
 	}
 
 	/// <summary>
@@ -297,9 +294,10 @@ public sealed class EvaluationInputs
 	/// declared. The glob MSBuild hands back roots each spec at the directory of the file that declared it instead --
 	/// the SDK's own folder for the default <c>**/*.cs</c>, a <c>Directory.Build.targets</c>' folder for a
 	/// <c>Remove</c> written there -- so matched through it, a relative spec reaches into a folder the build never
-	/// looks in, and a project's own folder matches an absolute spec written with <c>$(MSBuildThisFileDirectory)</c>
-	/// for a folder of the same name beside the import. The specs come back with their properties expanded, so only
-	/// the full path is matched.
+	/// looks in and misses the project's own. The specs come back with their properties expanded, so an absolute one
+	/// names its folder outright, and only the full path is matched: matched relative to the project as well, the
+	/// project's own folder would answer to an absolute spec written with <c>$(MSBuildThisFileDirectory)</c> for a
+	/// folder of the same name beside the import.
 	/// </para>
 	/// </summary>
 	private static CompileGlobs GlobsOf(Project project)

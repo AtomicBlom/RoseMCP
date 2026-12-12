@@ -132,10 +132,16 @@ public static class AddFileService
 		// A file that is not there yet, so nothing already there was asked to change.
 		await edit.WriteAsync(solution, Asked.Nothing, cancellationToken);
 
-		if (request.Verify) progress?.Report("Compiling to see what the file did", 80);
+		// Compiled only where a compilation of the build includes it. A file the build leaves out is out of the
+		// snapshot this call keeps, so what compiling it found would describe a build nobody has, and
+		// rose_diagnostics afterwards, reading that snapshot, would show none of it.
+		if (inTheBuild)
+		{
+			if (request.Verify) progress?.Report("Compiling to see what the file did", 80);
 
-		await edit.VerifyAsync(
-			path, EditVerification.ScopeFor(solution, path, reaches: null, request.VerifyScope), [path], cancellationToken);
+			await edit.VerifyAsync(
+				path, EditVerification.ScopeFor(solution, path, reaches: null, request.VerifyScope), [path], cancellationToken);
+		}
 
 		// Read off the solution the file was written from, so a literal is named against the line it
 		// ends up on rather than the line the caller wrote it at.
@@ -644,8 +650,8 @@ public static class AddFileService
 		if (rewrote is { } rewritten) yield return rewritten;
 		if (literalEndings is { } endings) yield return endings;
 
-		const string Unseen = "Nothing here can see it until then, and a compilation that does not include it reports "
-			+ "no problems with it at all.";
+		const string Unseen = "Nothing here can see it until then, and nothing compiled it: a compilation that does not "
+			+ "include it reports no problems with it at all.";
 
 		switch (leftOut)
 		{

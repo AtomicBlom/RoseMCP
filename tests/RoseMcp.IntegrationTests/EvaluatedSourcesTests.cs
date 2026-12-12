@@ -55,7 +55,8 @@ public sealed class EvaluatedSourcesTests
 
 	/// <summary>
 	/// A file the project's <c>Compile</c> items remove is out of the build, and said to be for that reason rather
-	/// than because the project lists its files.
+	/// than because the project lists its files. Nothing compiles it, so nothing reports what is wrong with it: a
+	/// compile of it would describe a build nobody has, which <c>rose_diagnostics</c> would not show afterwards.
 	/// </summary>
 	[Test]
 	public async Task A_file_the_compile_items_remove_is_out_of_the_build()
@@ -64,10 +65,14 @@ public sealed class EvaluatedSourcesTests
 		await using var session = await TestSession.OpenAsync(fixture);
 
 		var sketch = await AddAsync(
-			session, fixture.Path("Members", "Library", "Drafts", "Sketch.cs"), "public sealed class Sketch\n{\n}");
+			session,
+			fixture.Path("Members", "Library", "Drafts", "Sketch.cs"),
+			"public sealed class Sketch\n{\n    public int Width => Missing.Value;\n}");
 
 		sketch.InTheBuild.ShouldBeFalse("the project removes everything under Drafts");
 		sketch.Notices.ShouldContain(notice => notice.Contains("Compile items leave this file out", StringComparison.Ordinal));
+		sketch.Verified.ShouldBeFalse("no compilation of the build includes it");
+		sketch.IntroducedDiagnostics.ShouldBeEmpty("an error in a file nothing compiles is no error of the build's");
 
 		var cancellation = TestContext.Current!.Execution.CancellationToken;
 		var appeared = fixture.Path("Members", "Library", "Drafts", "Scrap.cs");

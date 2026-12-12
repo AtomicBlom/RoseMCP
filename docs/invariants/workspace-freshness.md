@@ -20,8 +20,10 @@ Read before adding or changing a read path, a reload trigger, or the file watche
   worker writes there itself is written and left out of the snapshot the same way. Each glob is
   rebuilt from its specs at the project's folder, which is where evaluation expands an item spec
   wherever it was declared: the glob MSBuild reports roots it at the declaring file's folder instead,
-  so a `Remove` in a `Directory.Build.targets` matched through it misses the folder it removes and
-  takes out a project's own folder that shares a name with one beside the import. Never decide this
+  so a relative `Remove` in a `Directory.Build.targets` matched through it misses the project's folder
+  it removes, and the SDK's own `**/*.cs` reaches the SDK's folder rather than the project's. Only the
+  full path is matched: matched relative to the project as well, a project's own folder would answer
+  to an absolute spec naming a folder of the same name beside the import. Never decide this
   from the project file's text where an evaluation answered: a project that imports its SDK through
   another file reads as one listing its files, and its new files would vanish from the compilation
   the build has them in. The text answers only for a project the load could not evaluate. The

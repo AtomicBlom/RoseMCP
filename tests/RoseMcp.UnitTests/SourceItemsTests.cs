@@ -51,6 +51,45 @@ public sealed class SourceItemsTests
 		new CompileGlobs(globs, _ => reach).Why("Any.cs").ShouldBe(why);
 	}
 
+	/// <summary>
+	/// A framework whose evaluation failed has no answer, nor does the project: the evaluation without a framework
+	/// globs nothing, and taken for the framework's it would decline every new file and advise naming it in the
+	/// project file, which the SDK refuses as a duplicate <c>Compile</c> item. The caller reads the project's text.
+	/// A framework that evaluated keeps its own answer.
+	/// </summary>
+	[Test]
+	public void A_framework_whose_evaluation_failed_has_no_answer()
+	{
+		var evaluated = new CompileGlobs(true, _ => GlobReach.Matched);
+		var sources = From(
+			own: CompileGlobs.Listing,
+			named: ["netstandard2.0", "net10.0-windows"],
+			frameworks: new() { ["netstandard2.0"] = evaluated });
+
+		using var workspace = new AdhocWorkspace();
+
+		sources.For(Add(workspace, "App(net10.0-windows)")).ShouldBeNull("its evaluation failed");
+		sources.For(Add(workspace, "App")).ShouldBeNull("the project's own evaluation is not one the build makes");
+		sources.For(Add(workspace, "App(netstandard2.0)")).ShouldBeSameAs(evaluated);
+	}
+
+	/// <summary>
+	/// A project naming one framework in <c>TargetFrameworks</c> is loaded as one compilation, which that framework's
+	/// evaluation answers for, and nothing answers for when that evaluation failed.
+	/// </summary>
+	[Test]
+	public void A_single_named_framework_answers_for_the_project_or_nothing_does()
+	{
+		var evaluated = new CompileGlobs(true, _ => GlobReach.Matched);
+
+		using var workspace = new AdhocWorkspace();
+		var project = Add(workspace, "App");
+
+		From(CompileGlobs.Listing, ["net10.0"], new() { ["net10.0"] = evaluated }).For(project).ShouldBeSameAs(evaluated);
+		From(CompileGlobs.Listing, ["net10.0"], []).For(project).ShouldBeNull("its one framework failed to evaluate");
+		From(evaluated, [], []).For(project).ShouldBeSameAs(evaluated, "a project naming no framework answers itself");
+	}
+
 	/// <summary>No answer for a project the load did not evaluate, so the caller reads the project's text.</summary>
 	[Test]
 	public void A_project_that_was_not_evaluated_has_no_answer()
@@ -64,6 +103,12 @@ public sealed class SourceItemsTests
 		new(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
 		{
 			[ProjectFile] = new ProjectSources(project, frameworks),
+		});
+
+	private static SourceItems From(CompileGlobs own, string[] named, Dictionary<string, CompileGlobs> frameworks) =>
+		new(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
+		{
+			[ProjectFile] = ProjectSources.From(own, named, frameworks),
 		});
 
 	private static Project Add(AdhocWorkspace workspace, string name) =>

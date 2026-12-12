@@ -25,8 +25,8 @@ the moment of creation, where the caller is standing, rather than leaving it to 
    an evaluation, and `ProjectItemStyle` is explicitly a parse and not a build, for the good
    reason that it runs on the read barrier.
 
-2. **The failure modes are not comparable.** A file the build ignores is reported, twice, and
-   fixed by one line in an editor. A project file written wrongly can break every project that
+2. **The failure modes are not comparable.** A file the build ignores is reported, once, by the
+   call that wrote it, and fixed by one line in an editor. A project file written wrongly can break every project that
    imports it, and it breaks the build for everyone rather than for the caller.
 
 3. **The case is rare and shrinking.** `GlobsSourceFiles` gives the benefit of the doubt to

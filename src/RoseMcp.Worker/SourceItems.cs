@@ -35,7 +35,8 @@ public sealed class SourceItems
 	/// The <c>Compile</c> globs <paramref name="project"/> evaluated, or null where it was not evaluated.
 	/// <para>
 	/// One compilation of a multi-targeted project answers with its own framework's, which the name the
-	/// design-time build gave it carries in brackets: <c>App(net10.0)</c>. Any other answers with the project's.
+	/// design-time build gave it carries in brackets: <c>App(net10.0)</c>. Any other answers with the project's,
+	/// where the project has an answer of its own (<see cref="ProjectSources.From"/>).
 	/// </para>
 	/// </summary>
 	public CompileGlobs? For(Project project)
@@ -53,11 +54,44 @@ public sealed class SourceItems
 }
 
 /// <summary>What one project file's evaluation compiles.</summary>
-/// <param name="Project">The project's own evaluation: the only one of a project that targets one framework.</param>
+/// <param name="Project">
+/// The answer for a compilation no framework answers for: the project's own evaluation for a project naming no
+/// framework in <c>TargetFrameworks</c>, the one framework's for a project naming one, and null otherwise.
+/// </param>
 /// <param name="Frameworks">
 /// Each framework's evaluation, keyed by framework, for a project that names several and no one. Empty otherwise.
 /// </param>
-public sealed record ProjectSources(CompileGlobs Project, IReadOnlyDictionary<string, CompileGlobs> Frameworks);
+public sealed record ProjectSources(CompileGlobs? Project, IReadOnlyDictionary<string, CompileGlobs> Frameworks)
+{
+	/// <summary>
+	/// What a project file's evaluations answer for: its own evaluation, the frameworks it names in
+	/// <c>TargetFrameworks</c> where it sets no <c>TargetFramework</c>, and the evaluation of each of those that
+	/// succeeded.
+	/// <para>
+	/// A project naming no framework there answers with its own evaluation. One naming a single framework is loaded
+	/// as one compilation, which that framework's evaluation answers for. One naming any has no answer of its own:
+	/// the design-time build never evaluates it without a framework, and that evaluation globs nothing, so a
+	/// compilation whose framework failed to evaluate would read it as a project naming its files, decline every new
+	/// file and advise adding it to the project file -- a duplicate <c>Compile</c> item the SDK refuses to build. Such
+	/// a compilation is left with no answer, which sends the caller to the project's text.
+	/// </para>
+	/// </summary>
+	/// <param name="own">The project's evaluation as it stands, with no framework set.</param>
+	/// <param name="named">The frameworks it names in <c>TargetFrameworks</c> where it sets no <c>TargetFramework</c>.</param>
+	/// <param name="frameworks">The evaluation of each named framework that could be evaluated.</param>
+	public static ProjectSources From(
+		CompileGlobs own,
+		IReadOnlyList<string> named,
+		IReadOnlyDictionary<string, CompileGlobs> frameworks)
+	{
+		var none = new Dictionary<string, CompileGlobs>(StringComparer.OrdinalIgnoreCase);
+
+		if (named.Count == 0) return new ProjectSources(own, none);
+		if (named.Count == 1) return new ProjectSources(frameworks.GetValueOrDefault(named[0]), none);
+
+		return new ProjectSources(null, frameworks);
+	}
+}
 
 /// <summary>The globs of one evaluation's <c>Compile</c> items.</summary>
 /// <param name="Globs">

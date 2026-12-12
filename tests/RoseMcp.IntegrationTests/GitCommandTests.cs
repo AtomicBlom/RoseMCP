@@ -129,6 +129,15 @@ public sealed class GitCommandTests
 	/// <summary>
 	/// A wait long enough to outlive any budget here, run as a child of a shell so there is a
 	/// grandchild, whose process id the shell writes to <paramref name="pidFile"/>.
+	/// <para>
+	/// Windows PowerShell starts the child and writes the id through .NET rather than through cmdlets. A
+	/// cmdlet is found by command discovery, which with a cold module analysis cache reads the modules on
+	/// <c>PSModulePath</c> before it runs anything, and a hosted runner carries a great many: there the shell
+	/// took longer than the budget below to write the id, and once longer than the 30 seconds
+	/// <see cref="WaitForPidAsync"/> gives it. A .NET call needs no discovery, so the shell's own start is
+	/// the whole wait. The id is written in one call that creates the file, so the test, polling for it,
+	/// never finds a file the shell has created and not yet written to.
+	/// </para>
 	/// </summary>
 	private static (string Shell, string[] Arguments) LongWait(string pidFile) => OperatingSystem.IsWindows()
 		? ("powershell.exe",
@@ -136,8 +145,9 @@ public sealed class GitCommandTests
 			"-NoProfile",
 			"-NonInteractive",
 			"-Command",
-			"$p = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -NoNewWindow -PassThru; "
-				+ $"Set-Content -LiteralPath '{pidFile}' -Value $p.Id; $p.WaitForExit()",
+			"$start = [System.Diagnostics.ProcessStartInfo]::new('ping.exe', '-n 120 127.0.0.1'); $start.UseShellExecute = $false; "
+				+ "$p = [System.Diagnostics.Process]::Start($start); "
+				+ $"[System.IO.File]::WriteAllText('{pidFile}', [string]$p.Id); $p.WaitForExit()",
 		])
 		: ("/bin/sh", ["-c", $"sleep 120 & echo $! > '{pidFile}'; wait"]);
 

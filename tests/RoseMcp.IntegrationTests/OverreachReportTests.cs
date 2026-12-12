@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 
 using RoseMcp.Contracts;
+using RoseMcp.TestSupport;
 
 using static RoseMcp.IntegrationTests.MemberEdits;
 
@@ -144,10 +145,12 @@ public sealed class OverreachReportTests
 
 	/// <summary>
 	/// An anchor spanning two statements with a comment between them: the comment is trivia the matching
-	/// cannot see and find cannot carry, so nothing can have asked for it to go -- and it goes (#195).
+	/// cannot see and find cannot carry, so nothing can have asked for it to go. Reporting the loss after the
+	/// write leaves the comment to be restored by hand; the edit is refused before anything is written instead,
+	/// naming the comment, and the file is as it was.
 	/// </summary>
 	[Test]
-	public async Task Names_the_comment_a_match_took_with_it()
+	public async Task Refuses_a_match_that_would_take_a_comment_with_it()
 	{
 		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
 
@@ -170,18 +173,19 @@ public sealed class OverreachReportTests
 
 		await using var session = await TestSession.OpenAsync(fixture);
 
-		var result = await EditAsync(session, new MemberEditRequest
-		{
-			Kind = MemberEditKind.ReplaceBody,
-			Symbol = "Library.Steps.Run",
-			Find = "value += 1;\nvalue *= 2;",
-			Replace = "value = (value + 1) * 2;",
-		});
+		var before = await ReadAsync(fixture, "Steps.cs");
 
-		var text = await ReadAsync(fixture, "Steps.cs");
+		var thrown = await Should.ThrowAsync<ArgumentException>(
+			() => EditAsync(session, new MemberEditRequest
+			{
+				Kind = MemberEditKind.ReplaceBody,
+				Symbol = "Library.Steps.Run",
+				Find = "value += 1;\nvalue *= 2;",
+				Replace = "value = (value + 1) * 2;",
+			})).OfExactType();
 
-		text.ShouldNotContain("depends on the first", Case.Sensitive);
-		Reached(result.Notices, "Steps.cs").ShouldStartWith("Steps.cs: line 8 changed.", Case.Sensitive);
+		thrown.Message.ShouldContain("// The second step depends on the first.", Case.Sensitive);
+		(await ReadAsync(fixture, "Steps.cs")).ShouldBe(before);
 	}
 
 	/// <summary>

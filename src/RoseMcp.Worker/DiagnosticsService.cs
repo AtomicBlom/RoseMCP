@@ -159,22 +159,35 @@ public sealed class DiagnosticsService(ILogger<DiagnosticsService> logger)
 	}
 
 	/// <summary>
-	/// How many errors a project has, where it has no restore output and those errors include references
-	/// resolving to nothing; null for any other project.
+	/// How many errors a project has, where its errors are restore's (<see cref="AreRestores"/>); null for any
+	/// other project.
+	/// </summary>
+	private static int? Unrestored(Project project, ImmutableArray<Diagnostic> diagnostics)
+	{
+		var errors = diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+		if (errors.Length == 0) return null;
+
+		return AreRestores(project.FilePath, errors.Select(diagnostic => diagnostic.Id)) ? errors.Length : null;
+	}
+
+	/// <summary>
+	/// Whether a project's errors are restore's rather than its code's: it has no restore output, and among the
+	/// ids of its errors is a reference resolving to nothing.
 	/// <para>
 	/// Both halves, because neither alone means the errors are restore's. A project with no package
 	/// references has no assets file and compiles anyway, so missing restore output is no evidence on its
 	/// own; and an unresolved type in a restored project is a real error somebody has to fix.
 	/// </para>
 	/// </summary>
-	private static int? Unrestored(Project project, ImmutableArray<Diagnostic> diagnostics)
+	/// <param name="projectPath">The project file, or null for a project with none, whose errors are never restore's.</param>
+	/// <param name="errorIds">The ids of the project's errors.</param>
+	public static bool AreRestores(string? projectPath, IEnumerable<string> errorIds)
 	{
-		var errors = diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-		if (errors == 0 || project.FilePath is not { } path) return null;
+		if (projectPath is null) return false;
 
-		var unresolved = diagnostics.Any(diagnostic => diagnostic.Id is "CS0518" or "CS0246" or "CS0234");
+		var unresolved = errorIds.Any(id => id is "CS0518" or "CS0246" or "CS0234");
 
-		return unresolved && RestoreRunner.HasNoRestoreOutput(path) ? errors : null;
+		return unresolved && RestoreRunner.HasNoRestoreOutput(projectPath);
 	}
 
 	private async Task<ImmutableArray<Diagnostic>> ForProjectAsync(

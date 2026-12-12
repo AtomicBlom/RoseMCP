@@ -57,6 +57,7 @@ public sealed record MemberEditResult : WorkspaceMutationResult
 	/// Errors the checked projects report that were there before this edit and still are. A project
 	/// that was already failing does not become this call's fault, and cannot be reported as though it
 	/// did. Counts analyzer errors where the edit wrote, which rose_diagnostics leaves out by default.
+	/// A project whose errors come from a restore that left it no packages is named in a notice instead.
 	/// </summary>
 	public int PreexistingErrorCount { get; init; }
 

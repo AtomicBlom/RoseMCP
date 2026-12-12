@@ -53,7 +53,8 @@ public sealed record AddFileResult : WorkspaceMutationResult
 
 	/// <summary>
 	/// Errors the checked projects report that were there before the file and still are, so a project
-	/// that was already failing is not read as clean because this file broke nothing.
+	/// that was already failing is not read as clean because this file broke nothing. A project whose
+	/// errors come from a restore that left it no packages is named in a notice instead.
 	/// </summary>
 	public int PreexistingErrorCount { get; init; }
 

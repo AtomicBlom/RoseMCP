@@ -388,6 +388,64 @@ public sealed class WriteResultTests
 			"297 of the 297 errors already there are analyzer errors, which rose_diagnostics leaves out unless includeAnalyzers=true.");
 	}
 
+	/// <summary>
+	/// A count of errors already there names no project, so it reads as breakage the caller cannot place and the
+	/// next step is a build to find it. Where they are is said beside it, without saying the count again, and the
+	/// files holding the analyzer errors among them, which are usually files written some other way.
+	/// </summary>
+	[Test]
+	public void Says_where_the_errors_already_there_are()
+	{
+		new RoseMcp.Worker.Verification { Ran = true }.PreexistingWhere().ShouldBeNull();
+
+		new RoseMcp.Worker.Verification { Ran = true, PreexistingCount = 1, PreexistingIn = [new("Core", 1)] }.PreexistingWhere()
+			.ShouldBe("The error already there is in Core.");
+		new RoseMcp.Worker.Verification { Ran = true, PreexistingCount = 4, PreexistingIn = [new("Core", 4)] }.PreexistingWhere()
+			.ShouldBe("The errors already there are all in Core.");
+		new RoseMcp.Worker.Verification
+		{
+			Ran = true,
+			PreexistingCount = 15,
+			PreexistingIn = [new("Worker", 9), new("Core", 3), new("App", 1), new("Tests", 1), new("Tools", 1)],
+		}.PreexistingWhere().ShouldBe("The errors already there are in Worker (9), Core (3), App (1) and 2 more projects.");
+
+		new RoseMcp.Worker.Verification
+		{
+			Ran = true,
+			PreexistingCount = 19,
+			PreexistingAnalyzerCount = 12,
+			PreexistingAnalyzerFiles = [new("Loader.cs", 10), new("Reader.cs", 2)],
+		}.PreexistingAdvice().ShouldBe(
+			"12 of the 19 errors already there are analyzer errors, in Loader.cs and Reader.cs, which rose_diagnostics "
+				+ "leaves out unless includeAnalyzers=true.");
+	}
+
+	/// <summary>
+	/// A project whose packages resolve to nothing has thousands of errors saying only that. Counted with the rest
+	/// they bury the one an edit made, and one appearing there is evidence about the restore rather than the edit,
+	/// so such a project is named with its count instead, and nothing claims the projects compile clean.
+	/// </summary>
+	[Test]
+	public void Names_a_project_whose_errors_are_restores_rather_than_counting_them()
+	{
+		var verification = new RoseMcp.Worker.Verification
+		{
+			Ran = true,
+			Projects = ["Core", "Mobile"],
+			Unrestored = [new("Mobile", 716)],
+			IntroducedInUnrestored = 2,
+		};
+
+		verification.HasNoErrors.ShouldBeFalse();
+		verification.OthersErrors().ShouldBe(
+		[
+			"Mobile has no restore output, so its package references resolve to nothing and its 716 error(s), 2 of them "
+				+ "new, describe that rather than this edit: they are in neither introducedDiagnostics nor "
+				+ "preexistingErrorCount. rose_workspace_status says why the restore failed; rose_diagnostics with project "
+				+ "lists them.",
+		]);
+	}
+
 	private static MemberEditResult Edit(string root, string file) => new()
 	{
 		Workspace = Path.Combine(root, "App.slnx"),

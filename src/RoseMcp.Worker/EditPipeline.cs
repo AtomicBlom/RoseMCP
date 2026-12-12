@@ -209,9 +209,9 @@ internal sealed class EditPipeline
 		// Which compile ran is a fact no field states, and the one line a clean result carries.
 		if (Verification.HasNoErrors) yield return Verification.Clean(string.Join(", ", Verification.Projects));
 
-		// Only where part of the count is a kind rose_diagnostics hides by default, which is the one case
-		// the count needs explaining: otherwise the two tools read as disagreeing.
-		if (Verification.PreexistingAdvice() is { } advice) yield return advice;
+		// The errors that are not this edit's: which projects' are restore's, where the rest are, and the part
+		// of them a kind rose_diagnostics hides by default. A count alone reads as breakage nobody can place.
+		foreach (var line in Verification.OthersErrors()) yield return line;
 
 		// The namespace itself, where the compilation could work it out. This is the answer the caller
 		// needs next, and without it the next step is going back to editing text by hand.

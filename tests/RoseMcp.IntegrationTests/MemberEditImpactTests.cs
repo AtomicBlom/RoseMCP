@@ -159,6 +159,36 @@ public sealed class MemberEditImpactTests
 			"the error already there is the compiler's, which rose_diagnostics reports by default");
 		result.Notices.ShouldNotContain(notice => notice.Contains("compiles clean", StringComparison.Ordinal));
 		result.Notices.ShouldNotContain(notice => notice.Contains("error(s)", StringComparison.Ordinal));
+		result.Notices.ShouldContain(notice => notice.StartsWith("The error", StringComparison.Ordinal) && notice.EndsWith("in Library.", StringComparison.Ordinal),
+			"the count says how many, and this where");
+	}
+
+	/// <summary>
+	/// A project whose packages never restored has an error for every name it takes from them, and an edit there
+	/// adds one more that says nothing about the edit. Counted with the rest they bury the one an edit made, so
+	/// the project is named with its count instead, its errors neither introduced nor counted as already there --
+	/// and the real error in the other project is still counted, and said to be there.
+	/// </summary>
+	[Test]
+	public async Task Names_a_project_whose_errors_are_restores_rather_than_counting_them()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Broken.Uses", "public Gadget Third { get; } = new();") with
+		{
+			VerifyScope = VerifyScope.Solution,
+		});
+
+		result.Applied.ShouldBeTrue();
+		result.ProjectsChecked.ShouldBe(["App", "Broken"], ignoreOrder: true);
+		result.IntroducedDiagnostics.ShouldBeEmpty("an error in a project whose packages resolve to nothing is the restore's");
+		result.PreexistingErrorCount.ShouldBe(1, "App's own mistake, and none of Broken's");
+
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has no restore output", StringComparison.Ordinal)
+			&& notice.Contains("of them new", StringComparison.Ordinal));
+		result.Notices.ShouldContain("The error already there is in App.");
+		result.Notices.ShouldNotContain(notice => notice.Contains("compiles clean", StringComparison.Ordinal));
 	}
 
 	/// <summary>

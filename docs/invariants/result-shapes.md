@@ -234,7 +234,12 @@ Read before adding a tool, adding a field to a result, or changing an error path
   its error count instead of listing them. The trimmed half stays one argument away (`includeProjects`,
   or naming the project), and neither is trimmed where it is a diff's baseline -- verification
   compares the whole solution before and after, and leaving a project out there hides what an edit
-  broke in it.
+  broke in it. What verification reports is held to the same rule: a compiled project whose errors are
+  restore's (`DiagnosticsService.AreRestores`) is named with its count, its errors neither
+  `introducedDiagnostics` nor `preexistingErrorCount`, because one more error there -- a member of a
+  type whose base is in a missing package -- is evidence about the restore and not the edit. And the
+  errors already there are said to be somewhere: a count alone reads as breakage nobody can place, so
+  a write names the projects holding them, and the files holding the analyzer ones.
 - **A restore that one project failed is that project's reason.** A solution's restore stops at the
   first project it cannot take -- a platform whose workload is not installed, `NETSDK1147` -- and
   writes every other project nothing, though each restores on its own. Reported as the solution's

@@ -65,16 +65,30 @@ public static class EditVerification
 
 		var movement = await TextMovement.BetweenAsync(before, after, cancellationToken);
 		var (introduced, resolved) = DiagnosticDelta.Compare(was, now, movement);
-		var ordered = Ordered(introduced, nearest);
+
+		// A project whose errors are restore's is named with its count rather than counted with the rest, on either
+		// side of the edit: thousands of errors saying its packages are missing bury the one this edit made.
+		var restores = Restores(after, now);
+		var standing = now.Where(entry => !restores.Contains(entry.Project)).ToArray();
+		var introducedHere = introduced.Where(entry => !restores.Contains(entry.Project)).ToArray();
+
+		var ordered = Ordered(introducedHere, nearest);
 		var unread = UnreadConfigs(before, after, analyzed);
+		var fromAnalyzer = await FromAnalyzerAsync(diagnostics, after, projects, analyzed, cancellationToken);
+		var analyzerStanding = standing.Where(fromAnalyzer).ToArray();
+		var analyzerIntroduced = introducedHere.Where(fromAnalyzer).ToArray();
 
 		return new Verification
 		{
 			Ran = true,
 			Introduced = ordered,
 			ResolvedCount = resolved,
-			PreexistingCount = Math.Max(0, now.Count - introduced.Count),
-			PreexistingAnalyzerCount = await PreexistingAnalyzerCountAsync(diagnostics, after, projects, analyzed, now, introduced, cancellationToken),
+			PreexistingCount = Math.Max(0, standing.Length - introducedHere.Length),
+			PreexistingIn = Remaining(standing, introducedHere, entry => entry.Project),
+			PreexistingAnalyzerCount = Math.Max(0, analyzerStanding.Length - analyzerIntroduced.Length),
+			PreexistingAnalyzerFiles = Remaining(analyzerStanding, analyzerIntroduced, entry => Path.GetFileName(entry.FilePath) ?? string.Empty),
+			Unrestored = Remaining([.. now.Where(entry => restores.Contains(entry.Project))], [], entry => entry.Project),
+			IntroducedInUnrestored = introduced.Count - introducedHere.Length,
 			Projects = projects,
 			AnalyzedProjects = analyzed,
 			Notices = [.. AnalyzerNotices(projects, analyzed), .. unread.Select(Describe)],
@@ -88,31 +102,63 @@ public static class EditVerification
 	}
 
 	/// <summary>
-	/// How many of the errors already there an analyzer reported rather than the compiler or a generator,
-	/// which is the part <c>rose_diagnostics</c> leaves out unless asked.
+	/// Whether an error is one an analyzer reported rather than the compiler or a generator, which is the part
+	/// <c>rose_diagnostics</c> leaves out unless asked.
 	/// <para>
 	/// Told apart by asking the compiler alone for the same projects and taking the difference, rather than
 	/// by the id: a generator names its own ids too, and <c>rose_diagnostics</c> reports those by default.
 	/// The compiler's answer for <paramref name="after"/> is what the analyzer run just cached, so this costs
-	/// no second compile. Zero without asking where no project ran analyzers.
+	/// no second compile. Where no project ran analyzers, no error is an analyzer's, without asking.
 	/// </para>
 	/// </summary>
-	private static async Task<int> PreexistingAnalyzerCountAsync(
+	private static async Task<Func<DiagnosticEntry, bool>> FromAnalyzerAsync(
 		DiagnosticsService diagnostics,
 		Solution after,
 		IReadOnlyList<string> projects,
 		IReadOnlyList<string> analyzed,
-		IReadOnlyList<DiagnosticEntry> now,
-		IReadOnlyList<DiagnosticEntry> introduced,
 		CancellationToken cancellationToken)
 	{
-		if (analyzed.Count == 0) return 0;
+		if (analyzed.Count == 0) return _ => false;
 
 		var compiler = (await ErrorsAsync(diagnostics, after, projects, [], cancellationToken)).ToHashSet();
-		var fromAnalyzers = now.Count(entry => !compiler.Contains(entry));
-		var introducedByAnalyzers = introduced.Count(entry => !compiler.Contains(entry));
 
-		return Math.Max(0, fromAnalyzers - introducedByAnalyzers);
+		return entry => !compiler.Contains(entry);
+	}
+
+	/// <summary>The projects among <paramref name="errors"/> whose errors are restore's (<see cref="DiagnosticsService.AreRestores"/>).</summary>
+	private static HashSet<string> Restores(Solution solution, IReadOnlyList<DiagnosticEntry> errors)
+	{
+		var restores = new HashSet<string>(StringComparer.Ordinal);
+
+		foreach (var project in errors.GroupBy(entry => entry.Project, StringComparer.Ordinal))
+		{
+			var path = ProjectNames.Resolve(solution, project.Key)[0].FilePath;
+			if (DiagnosticsService.AreRestores(path, project.Select(entry => entry.Id))) restores.Add(project.Key);
+		}
+
+		return restores;
+	}
+
+	/// <summary>
+	/// How many of <paramref name="all"/> each <paramref name="key"/> holds once <paramref name="taken"/> is taken
+	/// out, the most first, leaving out any left with none and any without a name.
+	/// </summary>
+	private static IReadOnlyList<Verification.Tally> Remaining(
+		IReadOnlyList<DiagnosticEntry> all,
+		IReadOnlyList<DiagnosticEntry> taken,
+		Func<DiagnosticEntry, string> key)
+	{
+		var removed = taken.GroupBy(key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+
+		return
+		[
+			.. all.GroupBy(key, StringComparer.Ordinal)
+				.Where(group => group.Key.Length > 0)
+				.Select(group => new Verification.Tally(group.Key, group.Count() - removed.GetValueOrDefault(group.Key)))
+				.Where(tally => tally.Count > 0)
+				.OrderByDescending(tally => tally.Count)
+				.ThenBy(tally => tally.Name, StringComparer.Ordinal),
+		];
 	}
 
 	/// <summary>

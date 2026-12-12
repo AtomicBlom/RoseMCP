@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -226,7 +227,7 @@ public sealed class XamlProviderPipe : IDisposable
 	/// <para>
 	/// Every step is bounded, and a step that expires says which pipe and how long it waited. It has
 	/// to be said as well as returned: a null here reaches the caller as one sentence about a request
-	/// that went unanswered, and which of the four steps stopped is the difference between a provider
+	/// that went unanswered, and which of the three steps stopped is the difference between a provider
 	/// that has gone and an app whose UI thread has.
 	/// </para>
 	/// </summary>
@@ -239,17 +240,9 @@ public sealed class XamlProviderPipe : IDisposable
 
 		try
 		{
-			var payload = Encoding.UTF8.GetBytes(TapWire.Frame(id, request));
-			var header = new byte[4];
-			header[0] = (byte)(payload.Length & 0xFF);
-			header[1] = (byte)((payload.Length >> 8) & 0xFF);
-			header[2] = (byte)((payload.Length >> 16) & 0xFF);
-			header[3] = (byte)((payload.Length >> 24) & 0xFF);
+			var message = Message(TapWire.Frame(id, request));
 
-			var writing = server.WriteAsync(header, 0, 4);
-			if (!writing.Wait(timeout)) return TimedOut(request, timeout, "sending the length");
-
-			writing = server.WriteAsync(payload, 0, payload.Length);
+			var writing = server.WriteAsync(message, 0, message.Length);
 			if (!writing.Wait(timeout)) return TimedOut(request, timeout, "sending the request");
 
 			var flushing = server.FlushAsync();
@@ -319,6 +312,28 @@ public sealed class XamlProviderPipe : IDisposable
 			request);
 
 		return null;
+	}
+
+	/// <summary>
+	/// One request as the provider reads it -- its length as four little-endian bytes, then that many bytes
+	/// of UTF-8 -- in a single buffer, so it goes to the pipe in a single write.
+	/// <para>
+	/// A write that outlasts its bound is not taken back. It stays queued on the pipe, and the provider
+	/// reads it whenever it next reads. Sent as two writes, a bound that expires between them leaves a length
+	/// on the pipe with nothing behind it: the provider takes the next request's bytes for this one's body,
+	/// every frame after that is misread, and a provider still waiting for the rest of a request that was
+	/// never sent waits for good. Sent whole, an abandoned request is one the provider answers late, which
+	/// the id on its reply already accounts for.
+	/// </para>
+	/// </summary>
+	private static byte[] Message(string frame)
+	{
+		var length = Encoding.UTF8.GetByteCount(frame);
+		var message = new byte[4 + length];
+		BinaryPrimitives.WriteInt32LittleEndian(message, length);
+		Encoding.UTF8.GetBytes(frame, message.AsSpan(4));
+
+		return message;
 	}
 
 	/// <summary>

@@ -2,15 +2,18 @@
 
 **Decision.** `rose_add_file` writes a C# file and adds it to the Roslyn solution. Where the
 owning project lists the files it compiles rather than globbing them, the file is not in the
-build, and the tool says so in the result. It does not add a `Compile` item to the project file.
+build, and the tool says so in the result, and leaves the file out of the solution as the build
+does. It does not add a `Compile` item to the project file.
 
-**Why the case exists.** `ProjectItemStyle.GlobsSourceFiles` reads the project's own text to
-decide whether a file beside its siblings is in the build or merely near it. An SDK-style project
-globs its directory, so a new file is compiled the moment it exists. A project that disables the
-default items compiles nothing it has not named, and a file written into it is invisible to the
-compiler. The read barrier already reports this for a file that appears on disk
-(`WorkspaceSession.cs:224-229`); a tool that creates one should say it at the moment of creation,
-where the caller is standing, rather than leaving it to the next read.
+**Why the case exists.** The project's evaluated `Compile` globs decide whether a file beside its
+siblings is in the build or merely near it (`SourceItems`, read from the evaluation the load already
+makes), and `ProjectItemStyle.GlobsSourceFiles` reads the project's own text for a project that could
+not be evaluated. An SDK-style project globs its directory, so a new file is compiled the moment it
+exists -- however the SDK reached it, including through a wrapper SDK's `Sdk.props` imported by
+path. A project that disables the default items compiles nothing it has not named, and a file
+written into it is invisible to the compiler. The read barrier already reports this for a file
+that appears on disk (`WorkspaceSession.ReconcileAsync`); a tool that creates one should say it at
+the moment of creation, where the caller is standing, rather than leaving it to the next read.
 
 **Why not edit the project file.**
 
@@ -22,8 +25,8 @@ where the caller is standing, rather than leaving it to the next read.
    an evaluation, and `ProjectItemStyle` is explicitly a parse and not a build, for the good
    reason that it runs on the read barrier.
 
-2. **The failure modes are not comparable.** A file the build ignores is reported, twice, and
-   fixed by one line in an editor. A project file written wrongly can break every project that
+2. **The failure modes are not comparable.** A file the build ignores is reported, once, by the
+   call that wrote it, and fixed by one line in an editor. A project file written wrongly can break every project that
    imports it, and it breaks the build for everyone rather than for the caller.
 
 3. **The case is rare and shrinking.** `GlobsSourceFiles` gives the benefit of the doubt to

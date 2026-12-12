@@ -9,10 +9,15 @@ namespace RoseMcp.UnitTests;
 /// </summary>
 public sealed class ProjectItemStyleTests
 {
+	/// <summary>
+	/// Each way a project's text brings in an SDK, including a wrapper SDK's <c>Sdk.props</c> imported by a path
+	/// only evaluation could expand: what the text answers for a project the load could not evaluate.
+	/// </summary>
 	[Test]
 	[Arguments("""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup /></Project>""")]
 	[Arguments("""<Project><Sdk Name="Microsoft.NET.Sdk" /></Project>""")]
 	[Arguments("""<Project><Import Sdk="Microsoft.NET.Sdk" Project="Sdk.props" /></Project>""")]
+	[Arguments("""<Project><Import Project="$(WrapperRoot)build\Wrapper.Sdk\Sdk\Sdk.props" /></Project>""")]
 	public void Reads_an_sdk_project_as_globbing_its_files(string project)
 	{
 		ProjectItemStyle.GlobsSourceFiles(project).ShouldBeTrue();
@@ -103,6 +108,29 @@ public sealed class ProjectItemStyleTests
 		var project = $"""
 			<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
 			  <ItemGroup>{items}</ItemGroup>
+			</Project>
+			""";
+
+		ProjectItemStyle.Lists(project, directory, Path.Combine(directory, "Views", "Page.cs")).ShouldBe(expected);
+	}
+
+	/// <summary>
+	/// A name under a condition is one only evaluation can say holds, so it does not count, while a Remove under
+	/// one still takes the name back: wrong either way, the answer is a file reported outside the build rather than
+	/// one placed in a compilation whose build -- a framework, a configuration -- leaves it out.
+	/// </summary>
+	[Test]
+	[Arguments("""<ItemGroup Condition="'$(TargetFramework)' == 'net48'"><Compile Include="Views\Page.cs" /></ItemGroup>""", false)]
+	[Arguments("""<ItemGroup><Compile Include="Views\Page.cs" Condition="'$(Configuration)' == 'Debug'" /></ItemGroup>""", false)]
+	[Arguments("""<Choose><When Condition="true"><ItemGroup><Compile Include="Views\Page.cs" /></ItemGroup></When></Choose>""", false)]
+	[Arguments("""<ItemGroup><Compile Include="Views\Page.cs" /></ItemGroup><ItemGroup Condition="'$(X)' == ''"><Compile Remove="Views\Page.cs" /></ItemGroup>""", false)]
+	[Arguments("""<ItemGroup Condition=""><Compile Include="Views\Page.cs" /></ItemGroup>""", true)]
+	public void Does_not_count_a_name_only_a_condition_puts_in(string groups, bool expected)
+	{
+		var directory = Path.Combine(Path.GetTempPath(), "listing");
+		var project = $"""
+			<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+			  {groups}
 			</Project>
 			""";
 

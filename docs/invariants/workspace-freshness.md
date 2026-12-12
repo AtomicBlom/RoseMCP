@@ -13,9 +13,20 @@ Read before adding or changing a read path, a reload trigger, or the file watche
   walks the project directories, pruned of `bin`, `obj` and dot directories, rather than trusting the
   watcher -- a watcher event lands some milliseconds after the write and an agent asks immediately,
   so trusting it would make the answer depend on a race, which is worse than a slow answer because it
-  is intermittent and still confident. Containment in a project's directory is the attribution,
-  because that is exactly what the SDK's default globs compile; a project whose own text lists its
-  files instead has nothing claimed for it and the file is reported as not being in the build. The
+  is intermittent and still confident. Containment in a project's directory picks the project, and
+  the project's evaluated `Compile` globs decide whether it compiles the file (`SourceItems`), for each
+  framework of a multi-targeted one; a file the globs leave out, or one beside a project that lists
+  its files, has nothing claimed for it and is reported as not being in the build, and a file the
+  worker writes there itself is written and left out of the snapshot the same way. Each glob is
+  rebuilt from its specs at the project's folder, which is where evaluation expands an item spec
+  wherever it was declared: the glob MSBuild reports roots it at the declaring file's folder instead,
+  so a relative `Remove` in a `Directory.Build.targets` matched through it misses the project's folder
+  it removes, and the SDK's own `**/*.cs` reaches the SDK's folder rather than the project's. Only the
+  full path is matched: matched relative to the project as well, a project's own folder would answer
+  to an absolute spec naming a folder of the same name beside the import. Never decide this
+  from the project file's text where an evaluation answered: a project that imports its SDK through
+  another file reads as one listing its files, and its new files would vanish from the compilation
+  the build has them in. The text answers only for a project the load could not evaluate. The
   watcher's list of appearances is still used for one thing: a project or build file appearing, which
   no snapshot can represent and which sends the session round a reload.
 - **A branch switch is its files changing, and a write of ours is not somebody else's.** Both are ways

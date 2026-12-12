@@ -1,5 +1,8 @@
+using Microsoft.Build.Definition;
 using Microsoft.Build.Evaluation;
+using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Exceptions;
+using Microsoft.Build.Globbing;
 using Microsoft.Extensions.Logging;
 using RoseMcp.Contracts;
 
@@ -21,6 +24,12 @@ namespace RoseMcp.Worker;
 /// costs tens of milliseconds a project, against seconds for the design-time build that precedes it.
 /// It lists only imports that exist, so a build file that appears still has to be caught by its name.
 /// </para>
+/// <para>
+/// The same evaluation says which source files each project compiles (<see cref="Sources"/>), which is how a
+/// file that appears after the load is judged in or out of the build. A project the design-time build evaluates
+/// per framework -- one naming frameworks in <c>TargetFrameworks</c> and none in <c>TargetFramework</c> -- is
+/// evaluated once more per framework for that, as that build does.
+/// </para>
 /// </summary>
 public sealed class EvaluationInputs
 {
@@ -33,15 +42,18 @@ public sealed class EvaluationInputs
 	/// Which analyzer config files each evaluated project discovers, keyed like <paramref name="imports"/>, where
 	/// it differs from <see cref="ConfigDiscovery.Both"/>. Null or missing an entry means both.
 	/// </param>
+	/// <param name="sources">Which source files each evaluated project compiles. Null means none was read.</param>
 	public EvaluationInputs(
 		IReadOnlyDictionary<string, IReadOnlySet<string>> imports,
 		IReadOnlyList<ProjectEvaluationFailure> failures,
-		IReadOnlyDictionary<string, ConfigDiscovery>? discovery = null)
+		IReadOnlyDictionary<string, ConfigDiscovery>? discovery = null,
+		SourceItems? sources = null)
 	{
 		Imports = imports;
 		Failures = failures;
 		Unevaluated = [.. failures.Select(failure => failure.Project)];
 		_discovery = discovery ?? new Dictionary<string, ConfigDiscovery>();
+		Sources = sources ?? SourceItems.None;
 	}
 
 	/// <summary>Nothing evaluated.</summary>
@@ -63,6 +75,9 @@ public sealed class EvaluationInputs
 	/// </summary>
 	public IReadOnlyList<ProjectEvaluationFailure> Failures { get; }
 
+	/// <summary>Which source files each evaluated project compiles, by its evaluated <c>Compile</c> globs.</summary>
+	public SourceItems Sources { get; }
+
 	/// <summary>Every file any project imported, each once.</summary>
 	public IEnumerable<string> Files =>
 		Imports.Values.SelectMany(files => files).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -75,26 +90,39 @@ public sealed class EvaluationInputs
 		_discovery.TryGetValue(Path.GetFullPath(projectPath), out var discovery) ? discovery : ConfigDiscovery.Both;
 
 	/// <summary>
-	/// Evaluates each project once under <paramref name="globalProperties"/>, which must be the
-	/// properties the design-time build used, since a configuration can decide what is imported.
-	/// MSBuild must already be registered through <see cref="MSBuildRegistration.Ensure"/>.
+	/// Evaluates each project under <paramref name="globalProperties"/>, which must be the properties the design-time
+	/// build used, since a configuration can decide what is imported: once, and once more for each framework of a
+	/// project the design-time build evaluates per framework. MSBuild must already be registered through
+	/// <see cref="MSBuildRegistration.Ensure"/>.
 	/// </summary>
 	/// <param name="projectPaths">The project files to evaluate. Repeats are evaluated once.</param>
 	/// <param name="globalProperties">The properties the solution was loaded with.</param>
 	/// <param name="logger">Where a project that cannot be evaluated is reported.</param>
-	/// <param name="cancellationToken">Checked between projects.</param>
+	/// <param name="cancellationToken">Checked between evaluations.</param>
+	/// <param name="buildLoggers">
+	/// MSBuild loggers to hear every evaluation here, which MSBuild reports as it starts one -- including any it starts
+	/// itself behind a query -- and which is how a test counts them. None by default.
+	/// </param>
 	public static EvaluationInputs Evaluate(
 		IEnumerable<string> projectPaths,
 		IReadOnlyDictionary<string, string> globalProperties,
 		ILogger logger,
-		CancellationToken cancellationToken)
+		CancellationToken cancellationToken,
+		IEnumerable<Microsoft.Build.Framework.ILogger>? buildLoggers = null)
 	{
 		var imports = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
 		var failures = new List<ProjectEvaluationFailure>();
 		var discovery = new Dictionary<string, ConfigDiscovery>(StringComparer.OrdinalIgnoreCase);
+		var sources = new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase);
 
 		using var collection = new ProjectCollection(
-			globalProperties.ToDictionary(property => property.Key, property => property.Value));
+			globalProperties.ToDictionary(property => property.Key, property => property.Value),
+			buildLoggers,
+			ToolsetDefinitionLocations.Default);
+
+		// One context for the whole load, so the SDK each project resolves, the files it imports and the directories
+		// its globs walk are read once rather than once per project and again per framework.
+		var context = EvaluationContext.Create(EvaluationContext.SharingPolicy.Shared);
 
 		foreach (var path in projectPaths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase))
 		{
@@ -102,7 +130,7 @@ public sealed class EvaluationInputs
 
 			try
 			{
-				var project = collection.LoadProject(path);
+				var project = Load(collection, context, path, properties: null);
 
 				imports[path] = project.Imports
 					.Select(import => Path.GetFullPath(import.ImportedProject.FullPath))
@@ -110,6 +138,8 @@ public sealed class EvaluationInputs
 
 				var configs = Discovery(project);
 				if (configs != ConfigDiscovery.Both) discovery[path] = configs;
+
+				if (SourcesOf(collection, context, project, logger, cancellationToken) is { } compiled) sources[path] = compiled;
 
 				collection.UnloadProject(project);
 			}
@@ -127,7 +157,7 @@ public sealed class EvaluationInputs
 			}
 		}
 
-		return new EvaluationInputs(imports, failures, discovery);
+		return new EvaluationInputs(imports, failures, discovery, new SourceItems(sources));
 	}
 
 	/// <summary>
@@ -153,6 +183,150 @@ public sealed class EvaluationInputs
 		}
 
 		return new ProjectEvaluationFailure { Project = path, Message = message, NamesSdk = namesSdk };
+	}
+
+	/// <summary>
+	/// The <c>Compile</c> globs of <paramref name="project"/>, and of each of its frameworks where it names any in
+	/// <c>TargetFrameworks</c> and none in <c>TargetFramework</c>.
+	/// <para>
+	/// That is the condition on which the design-time build evaluates the project once per framework, with
+	/// <c>TargetFramework</c> set, so a <c>Compile Remove</c> conditioned on a framework is seen only in the
+	/// framework's own evaluation. Only such a project pays for more than the evaluation already made, one evaluation
+	/// a framework.
+	/// </para>
+	/// <para>
+	/// A project naming a single framework there is built the same way but loaded as one compilation, which Roslyn
+	/// names without the framework, so nothing asks for that framework's answer by name: its evaluation answers for
+	/// the project. The project's own evaluation has no <c>TargetFramework</c>, and a <c>Remove</c> conditioned on
+	/// one is not in it.
+	/// </para>
+	/// <para>
+	/// Null where the project's globs cannot be read, and a framework whose evaluation fails has no answer, nor does
+	/// the project of one that names frameworks (<see cref="ProjectSources.From"/>): either way the caller falls back
+	/// to the project's text, and the load, which the design-time build has already completed, goes on.
+	/// </para>
+	/// </summary>
+	private static ProjectSources? SourcesOf(
+		ProjectCollection collection,
+		EvaluationContext context,
+		Project project,
+		ILogger logger,
+		CancellationToken cancellationToken)
+	{
+		CompileGlobs own;
+		try
+		{
+			own = GlobsOf(project);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			logger.LogWarning(
+				exception,
+				"Could not read the Compile items of {Project}; its project file decides which new files it compiles.",
+				project.FullPath);
+			return null;
+		}
+
+		var frameworks = new Dictionary<string, CompileGlobs>(StringComparer.OrdinalIgnoreCase);
+
+		var targetsSeveral = string.IsNullOrWhiteSpace(project.GetPropertyValue("TargetFramework"));
+		string[] named = targetsSeveral
+			? [.. project.GetPropertyValue("TargetFrameworks")
+				.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+				.Distinct(StringComparer.OrdinalIgnoreCase)]
+			: [];
+
+		foreach (var framework in named)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+
+			var properties = new Dictionary<string, string>(project.GlobalProperties, StringComparer.OrdinalIgnoreCase)
+			{
+				["TargetFramework"] = framework,
+			};
+
+			try
+			{
+				var inner = Load(collection, context, project.FullPath, properties);
+				frameworks[framework] = GlobsOf(inner);
+				collection.UnloadProject(inner);
+			}
+			catch (Exception exception) when (exception is not OperationCanceledException)
+			{
+				logger.LogWarning(
+					exception,
+					"Could not evaluate {Project} for {Framework}; its project file decides which new files that framework compiles.",
+					project.FullPath,
+					framework);
+			}
+		}
+
+		return ProjectSources.From(own, named, frameworks);
+	}
+
+	/// <summary>
+	/// Evaluates <paramref name="path"/> keeping a record of the item elements its evaluation took, which is what
+	/// <see cref="Project.GetAllGlobs(string)"/> reads: asked of a project loaded without that record, it evaluates
+	/// the project all over again to make one.
+	/// </summary>
+	/// <param name="collection">The collection the project is loaded into, and unloaded from by the caller.</param>
+	/// <param name="context">The context every evaluation of one load shares.</param>
+	/// <param name="path">The project file.</param>
+	/// <param name="properties">The project's global properties; null for the collection's.</param>
+	private static Project Load(
+		ProjectCollection collection,
+		EvaluationContext context,
+		string path,
+		IDictionary<string, string>? properties) =>
+		Project.FromFile(path, new ProjectOptions
+		{
+			GlobalProperties = properties,
+			ProjectCollection = collection,
+			LoadSettings = ProjectLoadSettings.RecordEvaluatedItemElements,
+			EvaluationContext = context,
+		});
+
+	/// <summary>
+	/// The globs of one evaluation's <c>Compile</c> items, each less its excludes and the removes after it, rebuilt
+	/// from the item specs MSBuild reports.
+	/// <para>
+	/// Every spec is rooted at the project's directory, which is where evaluation expands an item spec wherever it was
+	/// declared. The glob MSBuild hands back roots each spec at the directory of the file that declared it instead --
+	/// the SDK's own folder for the default <c>**/*.cs</c>, a <c>Directory.Build.targets</c>' folder for a
+	/// <c>Remove</c> written there -- so matched through it, a relative spec reaches into a folder the build never
+	/// looks in and misses the project's own. The specs come back with their properties expanded, so an absolute one
+	/// names its folder outright, and only the full path is matched: matched relative to the project as well, the
+	/// project's own folder would answer to an absolute spec written with <c>$(MSBuildThisFileDirectory)</c> for a
+	/// folder of the same name beside the import.
+	/// </para>
+	/// </summary>
+	private static CompileGlobs GlobsOf(Project project)
+	{
+		var directory = project.DirectoryPath;
+
+		IMSBuildGlob Parse(IEnumerable<string> specs) =>
+			new CompositeGlob(specs.Select(spec => MSBuildGlob.Parse(directory, ProjectCollection.Unescape(spec))));
+
+		var items = project.GetAllGlobs("Compile")
+			.Select(glob => (Include: Parse(glob.IncludeGlobs), Gaps: Parse(glob.Excludes.Concat(glob.Removes))))
+			.ToArray();
+
+		if (items.Length == 0) return CompileGlobs.Listing;
+
+		return new CompileGlobs(true, path =>
+		{
+			var reached = false;
+
+			foreach (var (include, gaps) in items)
+			{
+				if (!include.IsMatch(path)) continue;
+				if (!gaps.IsMatch(path)) return GlobReach.Matched;
+
+				reached = true;
+			}
+
+			return reached ? GlobReach.Excluded : GlobReach.Unreached;
+		});
 	}
 
 	/// <summary>

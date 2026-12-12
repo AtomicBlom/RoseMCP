@@ -235,6 +235,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 				{
 					Solution = _current,
 					Revision = Revision,
+					Sources = _synchronizer.Sources,
 					RestoreFailed = Load.Restore?.FailedPaths ?? [],
 					Stale = true,
 					Notices = notices,
@@ -313,11 +314,19 @@ public sealed class WorkspaceSession : IAsyncDisposable
 
 		// Said whether or not anything else changed, because the file exists, it looks compiled, and
 		// it is not -- and nothing in an answer that simply omits it would suggest otherwise.
-		foreach (var path in appeared.NotInTheBuild.Take(5))
+		foreach (var outside in appeared.NotInTheBuild.Take(5))
 		{
-			notices.Add($"{Path.GetFileName(path)} appeared beside a project that lists the files it compiles "
-				+ "rather than globbing them, so it is not in the build and nothing here can see it. Add it to "
-				+ "the project file.");
+			var name = Path.GetFileName(outside.Path);
+
+			notices.Add(outside.Why switch
+			{
+				LeftOut.Excluded => $"{name} appeared in a project's folder whose Compile items leave it out -- an "
+					+ "Exclude or a Remove matches it -- so it is not in the build and nothing here can see it.",
+				LeftOut.Unreached => $"{name} appeared in a project's folder that none of its Compile globs reaches, "
+					+ "so it is not in the build and nothing here can see it. Add it to the project file.",
+				_ => $"{name} appeared beside a project that lists the files it compiles rather than globbing them, "
+					+ "so it is not in the build and nothing here can see it. Add it to the project file.",
+			});
 		}
 
 		if (sync.Deferred.Count > 0)
@@ -334,6 +343,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 		{
 			Solution = _current,
 			Revision = Revision,
+			Sources = _synchronizer.Sources,
 			RestoreFailed = Load.Restore?.FailedPaths ?? [],
 			Notices = notices,
 		};

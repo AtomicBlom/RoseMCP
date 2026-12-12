@@ -160,7 +160,7 @@ public sealed class ConnectedClientsRouteTests
 
 			for (var attempt = 0; attempt < 3; attempt++)
 			{
-				if (await TrayRelay.TryConnectAsync(options, NullLoggerFactory.Instance, cancellationToken) is { } relay) return relay;
+				if (await TrayRelay.TryConnectAsync(options, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, cancellationToken) is { } relay) return relay;
 			}
 
 			throw new InvalidOperationException($"No relay could reach the broker at {Endpoint} in three attempts.");

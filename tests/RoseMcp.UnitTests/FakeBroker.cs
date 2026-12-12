@@ -7,6 +7,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
+using RoseMcp.Broker;
 using RoseMcp.Contracts;
 
 namespace RoseMcp.UnitTests;
@@ -51,6 +52,9 @@ internal sealed class FakeBroker : IAsyncDisposable
 
 	/// <summary>Every tool called on this broker, in order.</summary>
 	public ConcurrentQueue<string> Calls { get; } = new();
+
+	/// <summary>The directory each call on this broker was sent from, in order; empty for a call that named none.</summary>
+	public ConcurrentQueue<string> Origins { get; } = new();
 
 	/// <summary>How many tool listings this broker has answered.</summary>
 	public int Listings => _listings;
@@ -155,6 +159,7 @@ internal sealed class FakeBroker : IAsyncDisposable
 	private CallToolResult Call(CallToolRequestParams request)
 	{
 		Calls.Enqueue(request.Name);
+		Origins.Enqueue(request.Meta?[CallOrigin.MetaKey]?.GetValue<string>() ?? "");
 
 		return request.Name switch
 		{

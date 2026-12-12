@@ -33,7 +33,8 @@ internal static class Program
 	/// <para>
 	/// If a tray is already running, this process relays to it rather than starting workers of its
 	/// own, so every session on the machine shares one warm worker per solution while each keeps the
-	/// one thing only a stdio process has: the directory its client started it in.
+	/// one thing only a stdio process has: a client it can see, and so the directory its session
+	/// stands in (<see cref="SessionDirectory"/>).
 	/// </para>
 	/// <para>
 	/// An installed relay never hosts the broker from its own older assemblies. With no tray, or a
@@ -55,7 +56,7 @@ internal static class Program
 			switch (route)
 			{
 				case StdioRoute.Tray:
-					if (await RunRelayAsync(logging => TrayRelay.TryConnectAsync(options, logging, CancellationToken.None)) is { } relayed) return relayed;
+					if (await RunRelayAsync(logging => TrayRelay.TryConnectAsync(options, SessionDirectory.OfClient(Environment.CurrentDirectory), logging, CancellationToken.None)) is { } relayed) return relayed;
 					break;
 
 				case StdioRoute.ChildBroker:
@@ -234,7 +235,7 @@ internal static class Program
 		try
 		{
 			var relay = await TrayRelay.ConnectAsync(
-				upstream, Environment.CurrentDirectory, logging, TimeSpan.FromSeconds(60), CancellationToken.None);
+				upstream, SessionDirectory.OfClient(Environment.CurrentDirectory), logging, TimeSpan.FromSeconds(60), CancellationToken.None);
 
 			logger.LogInformation("No tray is running; relaying to a broker started from {Broker}.", broker);
 

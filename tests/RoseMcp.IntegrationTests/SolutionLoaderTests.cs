@@ -42,6 +42,36 @@ public sealed class SolutionLoaderTests
 		(second.Result.Report.Restore?.Succeeded).ShouldBeNull();
 	}
 
+	/// <summary>
+	/// A project restoring under <c>artifacts/</c> (<c>UseArtifactsOutput</c>) has nothing in its own <c>obj/</c>. Its
+	/// output is found where MSBuild's evaluation puts it, so the load is not degraded by a restore that worked, the
+	/// load after it does not restore again, and the session's later questions look in the same place.
+	/// </summary>
+	[Test]
+	public async Task A_project_restoring_under_artifacts_is_restored_and_not_restored_again()
+	{
+		using var fixture = FixtureSolution.Copy("ArtifactsOutput", "ArtifactsOutput.slnx");
+		var project = fixture.Path("ArtifactsOutput", "Lib", "Lib.csproj");
+		var assets = fixture.Path("ArtifactsOutput", "artifacts", "obj", "Lib", "project.assets.json");
+
+		using (var first = await LoadAsync(fixture))
+		{
+			var report = first.Result.Report;
+
+			(report.Restore?.Ran).ShouldBe(true);
+			(report.Restore?.Succeeded).ShouldBe(true);
+			report.Restore!.Unrestored.ShouldBeEmpty();
+			report.State.ShouldBe(WorkspaceState.Loaded, string.Join(" | ", report.DegradedReasons));
+
+			File.Exists(assets).ShouldBeTrue("restore writes under artifacts/, beside the Directory.Build.props asking for it");
+			first.Result.AssetsFiles.ShouldContainKey(project);
+			first.Result.AssetsFiles[project].ShouldBe(assets, StringCompareShould.IgnoreCase);
+		}
+
+		using var second = await LoadAsync(fixture);
+		(second.Result.Report.Restore?.Ran).ShouldBe(false, second.Result.Report.Restore?.Reason);
+	}
+
 	[Test]
 	public async Task Runs_source_generators_once_the_generator_project_is_built()
 	{

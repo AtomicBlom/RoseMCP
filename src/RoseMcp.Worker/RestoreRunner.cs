@@ -47,6 +47,9 @@ public sealed partial class RestoreRunner
 	/// <summary>How many of the sections left out of <see cref="RestoreReport.Output"/> are named, the rest counted.</summary>
 	private const int LeftOutNamed = 5;
 
+	/// <summary>How two project paths are compared: as the file system they name compares them.</summary>
+	public static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
 	private readonly ILogger<RestoreRunner> _logger;
 	private readonly Func<Command, CancellationToken, Task<(int ExitCode, string Output)>> _run;
 	private readonly TimeSpan _eachBudget;
@@ -93,7 +96,8 @@ public sealed partial class RestoreRunner
 		bool skip,
 		CancellationToken cancellationToken,
 		IWorkProgress? progress = null,
-		BuildProperties? build = null)
+		BuildProperties? build = null,
+		Func<string, string?>? assetsFileOf = null)
 	{
 		if (skip)
 		{
@@ -103,11 +107,11 @@ public sealed partial class RestoreRunner
 			{
 				Ran = false,
 				Reason = "Skipped: --no-restore was passed.",
-				Unrestored = StillUnrestored(projectPaths),
+				Unrestored = StillUnrestored(projectPaths, assetsFileOf),
 			};
 		}
 
-		var stale = projectPaths.Where(NeedsRestore).ToArray();
+		var stale = projectPaths.Where(project => NeedsRestore(project, assetsFileOf)).ToArray();
 		if (stale.Length == 0)
 		{
 			return new RestoreReport { Ran = false, Reason = "Not needed: every project has up-to-date restore output." };
@@ -129,7 +133,7 @@ public sealed partial class RestoreRunner
 		{
 			_logger.LogWarning("dotnet restore failed with exit code {ExitCode}.", exitCode);
 
-			var each = await RestoreEachAsync(solutionPath, projectPaths, stale, output, started, build, progress, cancellationToken);
+			var each = await RestoreEachAsync(solutionPath, projectPaths, stale, output, started, build, progress, assetsFileOf, cancellationToken);
 			reason += each.Reason;
 
 			if (each.Ran)
@@ -143,7 +147,7 @@ public sealed partial class RestoreRunner
 
 		// Every project, not the stale ones alone. What restore did is now on disk, and a project that
 		// looked fresh can still hold a cache recording its own failure inside a run that exited 0.
-		var unrestored = StillUnrestored(projectPaths);
+		var unrestored = StillUnrestored(projectPaths, assetsFileOf);
 
 		if (succeeded && unrestored.Count > 0)
 		{
@@ -208,6 +212,7 @@ public sealed partial class RestoreRunner
 		DateTime since,
 		BuildProperties? build,
 		IWorkProgress? progress,
+		Func<string, string?>? assetsFileOf,
 		CancellationToken cancellationToken)
 	{
 		if (IsProjectPath(Path.GetFullPath(solutionPath)))
@@ -237,9 +242,8 @@ public sealed partial class RestoreRunner
 			return EachPass.NotRun(" Its output names an error no project accounts for, so no project was restored on its own.");
 		}
 
-		var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-		var named = errors.Select(error => error.Project!).ToHashSet(comparer);
-		var staleSet = stale.Select(Path.GetFullPath).ToHashSet(comparer);
+		var named = errors.Select(error => error.Project!).ToHashSet(PathComparer);
+		var staleSet = stale.Select(Path.GetFullPath).ToHashSet(PathComparer);
 
 		var first = new List<string>();
 		var then = new List<string>();
@@ -263,7 +267,7 @@ public sealed partial class RestoreRunner
 
 		foreach (var project in first.Concat(then))
 		{
-			if (RestoredSince(project, since)) continue;
+			if (RestoredSince(project, since, assetsFileOf)) continue;
 
 			var name = Path.GetFileName(project);
 			var left = _eachBudget - _time.GetElapsedTime(started);
@@ -317,7 +321,7 @@ public sealed partial class RestoreRunner
 			failures.Add((name, Tail(text, lines: 10)));
 		}
 
-		return new EachPass(true, Described(finished, failed, legacy, notReached, named, projectPaths, comparer), failed, failures, notReached, failedPaths);
+		return new EachPass(true, Described(finished, failed, legacy, notReached, named, projectPaths), failed, failures, notReached, failedPaths);
 	}
 
 	/// <summary>
@@ -331,8 +335,7 @@ public sealed partial class RestoreRunner
 		IReadOnlyList<string> legacy,
 		IReadOnlyList<string> notReached,
 		IReadOnlyCollection<string> named,
-		IReadOnlyList<string> projectPaths,
-		StringComparer comparer)
+		IReadOnlyList<string> projectPaths)
 	{
 		var text = new StringBuilder(" The solution's restore failed");
 		var one = finished == 1;
@@ -341,7 +344,7 @@ public sealed partial class RestoreRunner
 		else if (failed.Count == 0) text.Append(one ? ", so 1 project was restored on its own, and it succeeded." : $", so {finished} projects were restored on their own, and each succeeded.");
 		else text.Append($", so {Plural(finished, "project")} {(one ? "was" : "were")} restored on {(one ? "its" : "their")} own, and {failed.Count} failed: {string.Join(", ", failed)}.");
 
-		var loaded = projectPaths.Select(Path.GetFullPath).ToHashSet(comparer);
+		var loaded = projectPaths.Select(Path.GetFullPath).ToHashSet(PathComparer);
 		var elsewhere = named.Where(project => !loaded.Contains(project)).Select(Path.GetFileName).OfType<string>().ToArray();
 		if (elsewhere.Length > 0)
 		{
@@ -422,8 +425,9 @@ public sealed partial class RestoreRunner
 	}
 
 	/// <summary>Whether this project has restore output written since <paramref name="since"/>, and not a failure.</summary>
-	private static bool RestoredSince(string projectPath, DateTime since) =>
-		!HasNoRestoreOutput(projectPath) && AssetsFiles(projectPath).Any(assets => File.GetLastWriteTimeUtc(assets) >= since);
+	private static bool RestoredSince(string projectPath, DateTime since, Func<string, string?>? assetsFileOf) =>
+		!HasNoRestoreOutput(projectPath, assetsFileOf)
+		&& AssetsFiles(projectPath, assetsFileOf).Any(assets => File.GetLastWriteTimeUtc(assets) >= since);
 
 	/// <summary>
 	/// Whether <c>dotnet restore</c> writes anything for a project: one naming an SDK, or one naming none that takes
@@ -513,8 +517,8 @@ public sealed partial class RestoreRunner
 	/// failure for that one project inside a solution restore that exited 0.
 	/// </para>
 	/// </summary>
-	private static IReadOnlyList<string> StillUnrestored(IEnumerable<string> projectPaths) =>
-		[.. projectPaths.Where(HasNoRestoreOutput).Select(Path.GetFileName).OfType<string>()];
+	private static IReadOnlyList<string> StillUnrestored(IEnumerable<string> projectPaths, Func<string, string?>? assetsFileOf) =>
+		[.. projectPaths.Where(project => HasNoRestoreOutput(project, assetsFileOf)).Select(Path.GetFileName).OfType<string>()];
 
 	/// <summary>
 	/// Whether this project came out of restore with nothing usable: no assets file anywhere one
@@ -524,8 +528,13 @@ public sealed partial class RestoreRunner
 	/// degraded state turns on this answer, and it is reached only through a filesystem probe.
 	/// </para>
 	/// </summary>
-	public static bool HasNoRestoreOutput(string projectPath) =>
-		AssetsFiles(projectPath) is not { Length: > 0 } assets || assets.All(RestoreRecordedFailure);
+	/// <param name="projectPath">The project file.</param>
+	/// <param name="assetsFileOf">
+	/// Where MSBuild's evaluation puts a project's assets file (<see cref="EvaluatedAssetsFiles"/>), asked only when the
+	/// project has none in its own <c>obj/</c>; null to look nowhere else.
+	/// </param>
+	public static bool HasNoRestoreOutput(string projectPath, Func<string, string?>? assetsFileOf = null) =>
+		AssetsFiles(projectPath, assetsFileOf) is not { Length: > 0 } assets || assets.All(RestoreRecordedFailure);
 
 	/// <summary>
 	/// Whether the cache beside an assets file records that project's own restore failing. A solution
@@ -561,9 +570,9 @@ public sealed partial class RestoreRunner
 	/// it. Checking the project alone is not enough -- a Directory.Packages.props edit changes the
 	/// resolved graph without touching a single csproj.
 	/// </summary>
-	private static bool NeedsRestore(string projectPath)
+	private static bool NeedsRestore(string projectPath, Func<string, string?>? assetsFileOf)
 	{
-		if (AssetsFiles(projectPath) is not { Length: > 0 } assets) return true;
+		if (AssetsFiles(projectPath, assetsFileOf) is not { Length: > 0 } assets) return true;
 
 		// The newest of them, because a project restored under several sets of properties keeps one
 		// assets file per set and only the newest describes what a load will find.
@@ -573,16 +582,36 @@ public sealed partial class RestoreRunner
 	}
 
 	/// <summary>
-	/// Every project.assets.json this project might have, which is not always the one in <c>obj/</c>.
+	/// Every project.assets.json this project might have: the ones in its own <c>obj/</c>, else the one MSBuild's
+	/// evaluation puts somewhere else.
+	/// <para>
+	/// <c>obj/</c> first because nearly every project keeps its assets file there, and looking costs a directory
+	/// listing where asking <paramref name="assetsFileOf"/> can cost an evaluation. Only a project with nothing there is
+	/// asked about, which is the project the probe would otherwise call unrestored: one whose restore writes under
+	/// <c>artifacts/</c>, or wherever a <c>BaseIntermediateOutputPath</c> outside the project folder sends it.
+	/// </para>
+	/// </summary>
+	/// <param name="projectPath">The project file.</param>
+	/// <param name="assetsFileOf">Where MSBuild's evaluation puts a project's assets file, or null to look nowhere else.</param>
+	private static string[] AssetsFiles(string projectPath, Func<string, string?>? assetsFileOf)
+	{
+		var own = AssetsFilesInObj(projectPath);
+		if (own.Length > 0 || assetsFileOf?.Invoke(projectPath) is not { } evaluated) return own;
+
+		return File.Exists(evaluated) ? [evaluated] : [];
+	}
+
+	/// <summary>
+	/// Every project.assets.json in this project's own <c>obj/</c>, which is not always <c>obj/project.assets.json</c>.
 	/// <para>
 	/// A repository that builds one source tree against several SDK versions moves
 	/// BaseIntermediateOutputPath so their restores stay apart -- <c>obj/2027/</c> for a Revit add-in
 	/// built against four Revit APIs -- because otherwise each restore overwrites the last. Looking
-	/// only in obj/ reports such a project as unrestored on every load, and then runs a restore that
-	/// cannot help.
+	/// only in obj/ itself reports such a project as unrestored on every load, and then runs a restore
+	/// that cannot help.
 	/// </para>
 	/// </summary>
-	private static string[] AssetsFiles(string projectPath)
+	private static string[] AssetsFilesInObj(string projectPath)
 	{
 		var obj = Path.Combine(Path.GetDirectoryName(projectPath) ?? ".", "obj");
 		if (!Directory.Exists(obj)) return [];
@@ -593,8 +622,8 @@ public sealed partial class RestoreRunner
 		// One level down and no further: below that are the per-configuration build intermediates,
 		// which never hold an assets file, and walking them is a directory tree per project per load.
 		return [.. Directory.EnumerateDirectories(obj)
-			.Select(directory => Path.Combine(directory, "project.assets.json"))
-			.Where(File.Exists)];
+				.Select(directory => Path.Combine(directory, "project.assets.json"))
+				.Where(File.Exists)];
 	}
 
 	/// <summary>
@@ -640,16 +669,29 @@ public sealed partial class RestoreRunner
 	private static Command ProjectCommand(string solutionPath, string projectPath, BuildProperties? build, TimeSpan timeout) =>
 		new(projectPath, SolutionFolder(solutionPath), [projectPath, .. SolutionProperties(solutionPath), .. RestoreProperties(build)], timeout);
 
-	/// <summary>The properties MSBuild defines for every project built through <paramref name="solutionPath"/>.</summary>
-	public static IEnumerable<string> SolutionProperties(string solutionPath)
+	/// <summary>
+	/// The properties MSBuild defines for every project built through <paramref name="solutionPath"/>, as command-line
+	/// arguments, each value escaped for that command line.
+	/// </summary>
+	public static IEnumerable<string> SolutionProperties(string solutionPath) =>
+		SolutionPropertyValues(solutionPath).Select(property => $"-p:{property.Key}={Escaped(property.Value)}");
+
+	/// <summary>
+	/// The properties MSBuild defines for every project built through <paramref name="solutionPath"/>, by name, with
+	/// their values as they are rather than escaped for a command line.
+	/// </summary>
+	public static IReadOnlyList<KeyValuePair<string, string>> SolutionPropertyValues(string solutionPath)
 	{
 		var full = Path.GetFullPath(solutionPath);
 
-		yield return $"-p:SolutionDir={Escaped(SolutionFolder(full) + Path.DirectorySeparatorChar)}";
-		yield return $"-p:SolutionPath={Escaped(full)}";
-		yield return $"-p:SolutionName={Escaped(Path.GetFileNameWithoutExtension(full))}";
-		yield return $"-p:SolutionFileName={Escaped(Path.GetFileName(full))}";
-		yield return $"-p:SolutionExt={Escaped(Path.GetExtension(full))}";
+		return
+		[
+			new("SolutionDir", $"{SolutionFolder(full)}{Path.DirectorySeparatorChar}"),
+			new("SolutionPath", full),
+			new("SolutionName", Path.GetFileNameWithoutExtension(full)),
+			new("SolutionFileName", Path.GetFileName(full)),
+			new("SolutionExt", Path.GetExtension(full)),
+		];
 	}
 
 	/// <summary>

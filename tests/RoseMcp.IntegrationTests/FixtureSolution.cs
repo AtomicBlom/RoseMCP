@@ -95,7 +95,9 @@ public sealed class FixtureSolution : IDisposable
 		foreach (var directory in Directory.GetDirectories(source))
 		{
 			var name = System.IO.Path.GetFileName(directory);
-			if (name is "bin" or "obj" or ".git") continue;
+			// artifacts/ is where a fixture using UseArtifactsOutput restores and builds: output, like bin/ and obj/,
+			// which a copy carrying from a load of the fixture in place would start already restored.
+			if (name is "bin" or "obj" or "artifacts" or ".git") continue;
 
 			CopyTree(directory, System.IO.Path.Combine(destination, name));
 		}

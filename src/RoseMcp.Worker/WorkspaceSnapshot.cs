@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
 namespace RoseMcp.Worker;
@@ -38,6 +39,17 @@ public sealed record WorkspaceSnapshot
 	/// </para>
 	/// </summary>
 	public IReadOnlyCollection<string> RestoreFailed { get; init; } = [];
+
+	/// <summary>
+	/// Where the load this snapshot comes from found restore writing the assets file of each project that had none in
+	/// its own <c>obj/</c>, keyed by the full path of its project file (<see cref="EvaluatedAssetsFiles"/>).
+	/// <para>
+	/// Carried here for the reason <see cref="RestoreFailed"/> is: the probe for restore output asks it of a project
+	/// with nothing in <c>obj/</c>, and without it a project restoring under <c>artifacts/</c> reads as unrestored, so
+	/// the first name an edit leaves unresolved there is taken for restore's.
+	/// </para>
+	/// </summary>
+	public IReadOnlyDictionary<string, string> AssetsFiles { get; init; } = ImmutableDictionary<string, string>.Empty;
 
 	/// <summary>
 	/// This snapshot with <paramref name="notice"/> leading its notices, or this snapshot where there is no

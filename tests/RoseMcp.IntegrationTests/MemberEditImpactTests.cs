@@ -192,19 +192,18 @@ public sealed class MemberEditImpactTests
 	}
 
 	/// <summary>
-	/// A project that restored into artifacts/ shows no restore output to a probe looking in its obj/, and compiles
-	/// clean, so none of its errors are restore's: the using an edit leaves out there is reported as the edit's,
-	/// and
-	/// the import that fixes it is made.
+	/// A project whose only package is an analyzer no feed has fails its restore and has no usable restore output, and
+	/// compiles clean, since its code takes nothing from the package. None of its errors are restore's, so the using
+	/// an edit leaves out there is reported as the edit's, and the import that fixes it is made.
 	/// </summary>
 	[Test]
 	public async Task A_clean_project_with_no_restore_output_found_still_owns_the_edits_missing_using()
 	{
-		using var fixture = FixtureSolution.Copy("ArtifactsOutput", "ArtifactsOutput.slnx");
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
 		await using var session = await TestSession.OpenAsync(fixture);
 
-		RestoreRunner.HasNoRestoreOutput(fixture.Path("ArtifactsOutput", "Lib", "Lib.csproj"))
-			.ShouldBeTrue("the restore output is under artifacts/, where the probe does not look");
+		RestoreRunner.HasNoRestoreOutput(fixture.Path("AbsentAnalyzer", "Lib", "Lib.csproj"))
+			.ShouldBeTrue("the restore failed, and its cache says so");
 
 		const string Member = "public List<int> Values { get; } = [];";
 
@@ -223,7 +222,7 @@ public sealed class MemberEditImpactTests
 		resolved.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", resolved.Notices));
 
 		var written = await File.ReadAllTextAsync(
-			fixture.Path("ArtifactsOutput", "Lib", "Numbers.cs"), TestContext.Current!.Execution.CancellationToken);
+			fixture.Path("AbsentAnalyzer", "Lib", "Numbers.cs"), TestContext.Current!.Execution.CancellationToken);
 
 		written.ShouldContain("using System.Collections.Generic;");
 	}

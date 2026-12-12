@@ -785,14 +785,14 @@ public static class ToolDescriptions
 	public const string RenameSymbol = """
 		Renames a symbol everywhere it is used, through Roslyn's renamer, so overrides, interface
 		implementations, partial declarations and cref references all move together -- none of which
-		find-and-replace gets right. Name the symbol as Namespace.Type.Member: renames arrive in
-		batches more than any other edit, and a line and column found by reading the file is wrong the
-		moment an earlier rename in the same batch lands. A position still reaches a local or a
-		parameter. Conflicts, where the new name would bind to something else or shadow an existing
-		member, are applied and listed rather than refused -- pass apply=false first and look before
-		committing to it. Also reports XAML that still names the old identifier and does not change it,
-		since markup is text to the compiler and a broken binding builds and runs. A symbol from
-		metadata is refused: there is no source to write.
+		find-and-replace gets right. Name the symbol as Namespace.Type.Member: a line and column read
+		from the file is wrong once an earlier rename in a batch lands. A position still reaches a local
+		or a parameter. conflicts lists errors the rename brings into changed files and changed projects'
+		declarations, applied rather than refused -- pass apply=false first; a use that rebinds and
+		still compiles is not one. A use of a type ambiguous with an assembly's type of the same name
+		(CS0104) is renamed too, in ambiguousUses; one that could also mean a type in the solution is
+		left, in ambiguousUsesLeft. XAML still naming the old identifier is reported, not changed. A
+		symbol from metadata is refused.
 		""";
 
 	public const string MoveTypeToFile = """

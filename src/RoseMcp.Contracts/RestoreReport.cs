@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RoseMcp.Contracts;
 
 /// <summary>What the worker did about restore before loading, and whether it worked.</summary>
@@ -58,4 +60,12 @@ public sealed record RestoreReport
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<string> Failed { get; init; } = [];
+
+	/// <summary>
+	/// The projects in <see cref="Failed"/>, by full path, in the same order. For the worker alone and never
+	/// serialized: a solution can hold two projects of one file name -- a <c>Tests.csproj</c> beside each library --
+	/// and only the path says which one failed, while a status answer names projects as <see cref="Failed"/> does.
+	/// </summary>
+	[JsonIgnore]
+	public IReadOnlyList<string> FailedPaths { get; init; } = [];
 }

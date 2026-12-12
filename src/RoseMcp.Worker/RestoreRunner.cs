@@ -123,6 +123,7 @@ public sealed partial class RestoreRunner
 		var succeeded = exitCode == 0;
 		var tail = succeeded ? null : Tail(output);
 		IReadOnlyList<string> failed = [];
+		IReadOnlyList<string> failedPaths = [];
 
 		if (!succeeded)
 		{
@@ -134,6 +135,7 @@ public sealed partial class RestoreRunner
 			if (each.Ran)
 			{
 				failed = each.Failed;
+				failedPaths = each.FailedPaths;
 				succeeded = failed.Count == 0 && each.NotReached.Count == 0;
 				tail = succeeded ? null : Joined(each.Failures, Tail(output, lines: 10));
 			}
@@ -161,6 +163,7 @@ public sealed partial class RestoreRunner
 			Output = tail,
 			Unrestored = unrestored,
 			Failed = failed,
+			FailedPaths = failedPaths,
 		};
 	}
 
@@ -251,6 +254,7 @@ public sealed partial class RestoreRunner
 		}
 
 		var failed = new List<string>();
+		var failedPaths = new List<string>();
 		var failures = new List<(string Name, string Output)>();
 		var notReached = new List<string>();
 		var attempts = 0;
@@ -292,6 +296,7 @@ public sealed partial class RestoreRunner
 				_logger.LogWarning("dotnet restore of {Project} on its own did not finish within {Seconds:0} seconds.", name, command.Timeout.TotalSeconds);
 				finished++;
 				failed.Add(name);
+				failedPaths.Add(Path.GetFullPath(project));
 				failures.Add((name, $"Did not finish within {command.Timeout.TotalSeconds:0} seconds, and was stopped."));
 				continue;
 			}
@@ -308,10 +313,11 @@ public sealed partial class RestoreRunner
 
 			_logger.LogWarning("dotnet restore of {Project} failed on its own too, with exit code {ExitCode}.", name, exitCode);
 			failed.Add(name);
+			failedPaths.Add(Path.GetFullPath(project));
 			failures.Add((name, Tail(text, lines: 10)));
 		}
 
-		return new EachPass(true, Described(finished, failed, legacy, notReached, named, projectPaths, comparer), failed, failures, notReached);
+		return new EachPass(true, Described(finished, failed, legacy, notReached, named, projectPaths, comparer), failed, failures, notReached, failedPaths);
 	}
 
 	/// <summary>
@@ -759,13 +765,15 @@ public sealed partial class RestoreRunner
 	/// The projects the budget left unrestored, by file name: never tried, or stopped when it ran out. A restore
 	/// that leaves any is no success, whatever the ones it reached did.
 	/// </param>
+	/// <param name="FailedPaths">The projects in <paramref name="Failed"/>, by full path, in the same order.</param>
 	private sealed record EachPass(
 		bool Ran,
 		string Reason,
 		IReadOnlyList<string> Failed,
 		IReadOnlyList<(string Name, string Output)> Failures,
-		IReadOnlyList<string> NotReached)
+		IReadOnlyList<string> NotReached,
+		IReadOnlyList<string> FailedPaths)
 	{
-		public static EachPass NotRun(string reason) => new(false, reason, [], [], []);
+		public static EachPass NotRun(string reason) => new(false, reason, [], [], [], []);
 	}
 }

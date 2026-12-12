@@ -22,9 +22,9 @@ public sealed record WorkspaceSnapshot
 	public bool Stale { get; init; }
 
 	/// <summary>
-	/// Which source files each project compiles, as the evaluation behind <see cref="Solution"/> says. A snapshot
-	/// made for one edit's own use carries none, and a question about a new file then falls back to the project
-	/// file's text.
+	/// Which files each project hands the compiler -- the sources it compiles and the additional files its generators
+	/// read -- as the evaluation behind <see cref="Solution"/> says. A snapshot made for one edit's own use carries
+	/// none, and a question about a new file then falls back to the project file's text.
 	/// </summary>
 	public SourceItems Sources { get; init; } = SourceItems.None;
 

@@ -27,6 +27,12 @@ public sealed class SolutionLoader(
 	private const double AnalyzersDone = 75;
 	private const double XamlDone = 80;
 
+	/// <summary>
+	/// The file name of the XAML stub generator, which the loader hands a project as an analyzer reference: how
+	/// anything else tells a project given stubs from one that was not.
+	/// </summary>
+	public const string XamlStubsAssembly = "RoseMcp.XamlStubs.dll";
+
 	private AnalyzerFileReference? _xamlStubs;
 
 	/// <summary>
@@ -181,7 +187,7 @@ public sealed class SolutionLoader(
 	{
 		if (_xamlStubs is not null) return _xamlStubs;
 
-		var path = Path.Combine(AppContext.BaseDirectory, "RoseMcp.XamlStubs.dll");
+		var path = Path.Combine(AppContext.BaseDirectory, XamlStubsAssembly);
 		if (!File.Exists(path))
 		{
 			logger.LogWarning("XAML stub generation is unavailable: {Path} is missing.", path);

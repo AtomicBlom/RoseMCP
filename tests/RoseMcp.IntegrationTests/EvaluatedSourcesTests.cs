@@ -7,8 +7,9 @@ using RoseMcp.Contracts;
 namespace RoseMcp.IntegrationTests;
 
 /// <summary>
-/// Whether a new file is in its project's build, judged from the project's evaluated <c>Compile</c> items rather
-/// than its text: by <c>rose_add_file</c>, and by the read barrier for a file that appears on disk.
+/// Whether a new file is in its project's build, judged from the project's evaluated items rather than its text:
+/// the <c>Compile</c> items it builds, and the <c>AdditionalFiles</c> it hands its generators. By
+/// <c>rose_add_file</c>, and by the read barrier for a file that appears on disk.
 /// <para>
 /// Each case is one the text gets wrong in a way nothing else in an answer shows. A project importing its SDK
 /// through another file reads as listing its files, and a new file it compiles, left out, leaves every use of it
@@ -430,6 +431,284 @@ public sealed class EvaluatedSourcesTests
 		public void Shutdown()
 		{
 		}
+	}
+
+	/// <summary>
+	/// A package that hands its generator a project's markup globs it into an item type of its own and takes that
+	/// type in as <c>AdditionalFiles</c> by reference, which MSBuild's own globs for <c>AdditionalFiles</c> do not
+	/// follow. A page written after the load joins as an additional document, so the generator sees it without a
+	/// reload; so does a file of a type named in <c>AdditionalFileItemNames</c>, which the compile target takes in
+	/// the same way. A reference whose condition does not hold takes nothing in, and a file nothing takes in stays
+	/// out.
+	/// <para>
+	/// The page carries the metadata the build would show the generator, which is how a generator that serves one
+	/// item type among several picks its own files out of <c>AdditionalFiles</c>: a page without it is another
+	/// package's input to such a generator, and nothing is generated for it.
+	/// </para>
+	/// </summary>
+	[Test]
+	public async Task A_file_an_item_reference_takes_into_additional_files_joins_when_it_appears()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		var build = Directory.CreateDirectory(fixture.Path("Members", "build")).FullName;
+
+		await File.WriteAllTextAsync(
+			Path.Combine(build, "Views.targets"),
+			"""
+			<Project>
+			  <ItemGroup>
+			    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemType" />
+			  </ItemGroup>
+			  <ItemGroup Condition="'$(ViewsEnabled)' == 'true'">
+			    <ViewMarkup Include="$(MSBuildProjectDirectory)\**\*.view" Exclude="$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\bin\**" />
+			    <AdditionalFiles Include="@(ViewMarkup)" SourceItemType="ViewMarkup" />
+			  </ItemGroup>
+			  <ItemGroup>
+			    <Sketch Include="$(MSBuildProjectDirectory)\**\*.sketch" />
+			  </ItemGroup>
+			  <ItemGroup Condition="'$(ViewsEnabled)' != 'true'">
+			    <AdditionalFiles Include="@(Sketch)" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			    <ViewsEnabled>true</ViewsEnabled>
+			    <AdditionalFileItemNames>$(AdditionalFileItemNames);Glossary</AdditionalFileItemNames>
+			  </PropertyGroup>
+			  <ItemGroup>
+			    <Glossary Include="**\*.terms" />
+			  </ItemGroup>
+			  <Import Project="..\build\Views.targets" />
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var page = fixture.Path("Members", "Library", "Views", "Shell.view");
+		var terms = fixture.Path("Members", "Library", "Words.terms");
+		var sketch = fixture.Path("Members", "Library", "Rough.sketch");
+		var readme = fixture.Path("Members", "Library", "README.md");
+
+		Directory.CreateDirectory(Path.GetDirectoryName(page)!);
+		await File.WriteAllTextAsync(page, "<Shell />", cancellation);
+		await File.WriteAllTextAsync(terms, "shell: the outermost view", cancellation);
+		await File.WriteAllTextAsync(sketch, "<Rough />", cancellation);
+		await File.WriteAllTextAsync(readme, "# Library", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+		var library = snapshot.Solution.Projects.Single(project => project.Name == "Library");
+		var additional = library.AdditionalDocuments.Select(document => document.FilePath).ToArray();
+
+		additional.ShouldContain(page, "the package's markup glob, reached through the item reference, takes it in");
+		additional.ShouldContain(terms, "AdditionalFileItemNames names the type whose glob takes it in");
+		additional.ShouldNotContain(sketch, "the reference to its type is conditioned out");
+		additional.ShouldNotContain(readme, "nothing takes it in");
+		snapshot.Solution.GetDocumentIdsWithFilePath(page)
+			.Select(id => snapshot.Solution.GetDocument(id))
+			.ShouldAllBe(document => document == null, "markup is no source file");
+
+		var shown = library.AnalyzerOptions.AnalyzerConfigOptionsProvider
+			.GetOptions(library.AnalyzerOptions.AdditionalFiles.Single(file => file.Path == page));
+
+		shown.TryGetValue("build_metadata.AdditionalFiles.SourceItemType", out var itemType)
+			.ShouldBeTrue("the project makes SourceItemType visible, and the item taking the page in sets it");
+		itemType.ShouldBe("ViewMarkup");
+	}
+
+	/// <summary>
+	/// A metadata condition written in terms of the item's own metadata, <c>%(Extension)</c>, holds for one file and not
+	/// the next, and has no value for the evaluation as a whole. The metadata it guards is left out, the page still
+	/// joins with the rest of what the build gives it, and the project's sources are still judged from its
+	/// evaluation: a <c>Compile Remove</c> in an import still keeps a draft out, which the project's text, reading an
+	/// SDK project as one globbing everything, would not.
+	/// </summary>
+	[Test]
+	public async Task A_condition_on_an_item_s_own_metadata_leaves_the_rest_to_the_evaluation()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		var build = Directory.CreateDirectory(fixture.Path("Members", "build")).FullName;
+
+		await File.WriteAllTextAsync(
+			Path.Combine(build, "Views.targets"),
+			"""
+			<Project>
+			  <ItemGroup>
+			    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemType" />
+			    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="IsPartial" />
+			    <ViewMarkup Include="$(MSBuildProjectDirectory)\**\*.view" Exclude="$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\bin\**" />
+			    <AdditionalFiles Include="@(ViewMarkup)" SourceItemType="ViewMarkup">
+			      <IsPartial Condition="'%(Extension)' == '.partial'">true</IsPartial>
+			    </AdditionalFiles>
+			    <Compile Remove="Drafts\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			  </PropertyGroup>
+			  <Import Project="..\build\Views.targets" />
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var page = fixture.Path("Members", "Library", "Views", "Shell.view");
+		var draft = fixture.Path("Members", "Library", "Drafts", "Sketch.cs");
+		var kept = fixture.Path("Members", "Library", "Kept.cs");
+
+		Directory.CreateDirectory(Path.GetDirectoryName(page)!);
+		Directory.CreateDirectory(Path.GetDirectoryName(draft)!);
+		await File.WriteAllTextAsync(page, "<Shell />", cancellation);
+		await File.WriteAllTextAsync(draft, "public sealed class Sketch\n{\n}\n", cancellation);
+		await File.WriteAllTextAsync(kept, "public sealed class Kept\n{\n}\n", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+		var library = snapshot.Solution.Projects.Single(project => project.Name == "Library");
+		var sources = library.Documents.Select(document => document.FilePath).ToArray();
+
+		sources.ShouldContain(kept, "the project's own glob reaches it");
+		sources.ShouldNotContain(draft, "the import's Compile Remove takes it out, which only the evaluation knows");
+		library.AdditionalDocuments.Select(document => document.FilePath)
+			.ShouldContain(page, "the item reference takes it in whatever its metadata's conditions");
+
+		var shown = library.AnalyzerOptions.AnalyzerConfigOptionsProvider
+			.GetOptions(library.AnalyzerOptions.AdditionalFiles.Single(file => file.Path == page));
+
+		shown.TryGetValue("build_metadata.AdditionalFiles.SourceItemType", out var itemType).ShouldBeTrue();
+		itemType.ShouldBe("ViewMarkup");
+		shown.TryGetValue("build_metadata.AdditionalFiles.IsPartial", out _)
+			.ShouldBeFalse("its condition depends on the file, which no glob can say");
+	}
+
+	/// <summary>
+	/// A file a project names outright as an additional file -- <c>NativeMethods.txt</c>, <c>stylecop.json</c>, a
+	/// public API list -- is the project's whether or not it was there when the project loaded, as the build has it.
+	/// One written afterwards joins as an additional document, so the analyzer reading it sees it without a reload.
+	/// <para>
+	/// The design-time build reports a named file that is not there, so the load has a document for it until a read
+	/// finds the file missing and drops it. The file is written after such a read, which is where only the name can
+	/// bring it back.
+	/// </para>
+	/// </summary>
+	[Test]
+	public async Task A_file_a_project_names_as_an_additional_file_joins_when_it_appears()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			  </PropertyGroup>
+			  <ItemGroup>
+			    <AdditionalFiles Include="NativeMethods.txt" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var named = fixture.Path("Members", "Library", "NativeMethods.txt");
+		var other = fixture.Path("Members", "Library", "OtherMethods.txt");
+
+		var before = await session.ReadAsync(cancellation);
+
+		before.Solution.Projects
+			.Single(project => project.Name == "Library")
+			.AdditionalDocuments
+			.ShouldNotContain(document => document.FilePath == named, "a read that finds the file missing drops it");
+
+		await File.WriteAllTextAsync(named, "CreateFileW", cancellation);
+		await File.WriteAllTextAsync(other, "CloseHandle", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+		var additional = snapshot.Solution.Projects
+			.Single(project => project.Name == "Library")
+			.AdditionalDocuments
+			.Select(document => document.FilePath)
+			.ToArray();
+
+		additional.ShouldContain(named, "the project names it");
+		additional.ShouldNotContain(other, "nothing names it, and the project has no glob for additional files");
+	}
+
+	/// <summary>
+	/// A project can compile another item type's files by reference, <c>&lt;Compile Include="@(Pieces)" /&gt;</c>,
+	/// which MSBuild's globs for <c>Compile</c> do not follow. A file that type's glob reaches is in the build, whether
+	/// <c>rose_add_file</c> writes it or it appears on disk, and one beyond it is not, with the advice for a file
+	/// nothing names.
+	/// </summary>
+	[Test]
+	public async Task A_file_an_item_reference_takes_into_compile_is_in_the_build()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+			  </PropertyGroup>
+			  <ItemGroup>
+			    <Pieces Include="Pieces\**\*.cs" />
+			    <Compile Include="Greeter.cs" />
+			    <Compile Include="@(Pieces)" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var nut = await AddAsync(session, fixture.Path("Members", "Library", "Pieces", "Nut.cs"), "public sealed class Nut\n{\n}");
+
+		nut.InTheBuild.ShouldBeTrue("the Pieces glob reaches it, and Compile takes Pieces in");
+
+		var loose = await AddAsync(session, fixture.Path("Members", "Library", "Loose.cs"), "public sealed class Loose\n{\n}");
+
+		loose.InTheBuild.ShouldBeFalse("no glob reaches it and nothing names it");
+		loose.Notices.ShouldContain(notice => notice.Contains("Add it to the project file", StringComparison.Ordinal));
+
+		var bolt = fixture.Path("Members", "Library", "Pieces", "Bolt.cs");
+		await File.WriteAllTextAsync(bolt, "namespace Library.Pieces;\n\npublic static class Bolt\n{\n}\n", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+
+		snapshot.Solution.GetDocumentIdsWithFilePath(bolt).ShouldNotBeEmpty("the Pieces glob reaches it");
 	}
 
 	/// <summary>

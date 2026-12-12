@@ -56,6 +56,144 @@ public sealed class BodyEditTests
 	}
 
 	/// <summary>
+	/// The body's own comment between two statements an anchor matches is trivia the matching passes over, and the
+	/// splice from the first token to the last takes it too. Nothing in find mentions it and the replacement does not
+	/// carry it, so writing would lose it without a word; refused before anything is written instead.
+	/// </summary>
+	[Test]
+	[Arguments("{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}", "// Why x starts at one.")]
+	[Arguments("{\n\tvar x = 1; /* one */\n\treturn x;\n}", "/* one */")]
+	[Arguments("{\n\tvar x = 1;\n#region Tail\n\treturn x;\n#endregion\n}", "#region Tail")]
+	public void Refuses_a_match_that_would_drop_the_bodys_own_comment(string body, string kept)
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, "var x = 1;\nreturn x;", "return 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain(kept, Case.Sensitive);
+		error.Message.ShouldContain("drop it", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A replacement that carries the comment has put it where it belongs, laid out however it likes, so nothing is
+	/// lost and the edit goes ahead.
+	/// </summary>
+	[Test]
+	public void Takes_a_match_whose_replacement_carries_the_comment_it_spans()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}",
+			"var x = 1;\nreturn x;",
+			"var x = 2;\n//   Why x starts at one.\nreturn x;");
+
+		body.ShouldContain("Why x starts at one.", Case.Sensitive);
+		body.ShouldContain("var x = 2;", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// Only what lies between the first token matched and the last goes with the splice. A comment above the match or
+	/// after its last token stays where it is, so it is no reason to refuse.
+	/// </summary>
+	[Test]
+	public void Takes_a_match_with_comments_only_around_it()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\t// Above.\n\tvar x = 1;\n\treturn x; // After.\n}",
+			"var x = 1;\nreturn x;",
+			"return 2;");
+
+		body.ShouldContain("// Above.", Case.Sensitive);
+		body.ShouldContain("// After.", Case.Sensitive);
+		body.ShouldContain("return 2;", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// Two comments with the same text are two comments. A replacement carrying the text once carries one of them, and
+	/// the other would go without a word if finding the text anywhere counted for both.
+	/// </summary>
+	[Test]
+	public void Refuses_a_replacement_carrying_one_of_two_identical_comments()
+	{
+		var body = "{\n\tTry();\n\t// Retry.\n\tTry();\n\t// Retry.\n\tTry();\n}";
+		var find = "Try();\nTry();\nTry();";
+
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, find, "// Retry.\nTry();\nTry();")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'// Retry.'", Case.Sensitive);
+		BodyEdit.Anchored(body, find, "Try();\n// Retry.\nTry();\n// Retry.\nTry();").ShouldContain("// Retry.", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// The code under an <c>#if</c> the lexer does not take is neither a token nor a directive, so a replacement
+	/// carrying the <c>#if</c> and <c>#endif</c> lines would drop it unseen -- and it is code, compiled in whichever
+	/// build defines the symbol. It counts as something the match spans, and a replacement carrying it is taken.
+	/// </summary>
+	[Test]
+	public void Refuses_a_match_that_would_drop_the_code_an_if_leaves_out()
+	{
+		var body = "{\n\tvar x = 1;\n#if DEBUG\n\tLog(x);\n#endif\n\treturn x;\n}";
+		var find = "var x = 1;\nreturn x;";
+
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, find, "#if DEBUG\n#endif\nreturn 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'Log(x);'", Case.Sensitive);
+		error.Message.ShouldNotContain("'#if DEBUG'", Case.Sensitive);
+
+		BodyEdit.Anchored(body, find, "#if DEBUG\nLog(x);\n#endif\nreturn 2;").ShouldContain("Log(x);", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// Every piece the match would drop is named, in the order the body has them, so one refusal says everything the
+	/// replacement has to carry rather than one call per comment.
+	/// </summary>
+	[Test]
+	public void Names_every_piece_a_match_would_drop()
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(
+				"{\n\tvar x = 1;\n\t// One.\n\tx++;\n\t/* Two. */\n\treturn x;\n}",
+				"var x = 1;\nx++;\nreturn x;",
+				"return 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'// One.' and '/* Two. */'", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A comment whose text lies inside a longer one's is matched after it, so it cannot spend the occurrence the
+	/// longer one needed and leave a replacement that carries both refused.
+	/// </summary>
+	[Test]
+	public void Takes_a_replacement_carrying_a_comment_inside_a_longer_one()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\tvar x = 1;\n\t// Step\n\tx++;\n\t// Step back\n\treturn x;\n}",
+			"var x = 1;\nx++;\nreturn x;",
+			"// Step back\n// Step\nreturn 2;");
+
+		body.ShouldContain("// Step back", Case.Sensitive);
+		body.ShouldContain("return 2;", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A removal spanning a comment is as likely to mean the comment as to mean only the code, and carrying it in
+	/// replace is no help to someone who wants it gone. The refusal names the payloads that remove it too.
+	/// </summary>
+	[Test]
+	public void Tells_a_removal_spanning_a_comment_how_to_take_it_too()
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(
+				"{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}",
+				"var x = 1;\nreturn x;",
+				string.Empty)).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("removing the match would drop it", Case.Sensitive);
+		error.Message.ShouldContain("write the whole body with code", Case.Sensitive);
+		error.Message.ShouldContain("includeTrivia", Case.Sensitive);
+	}
+
+	/// <summary>
 	/// A replacement whose continuation lines were written for the destination gets the destination's
 	/// indentation put on top of them, twice over. The first line of a spliced fragment is written
 	/// flush, because the splice point already carries the indentation of the line it lands on -- so

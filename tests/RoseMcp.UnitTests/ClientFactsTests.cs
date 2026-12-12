@@ -1,5 +1,6 @@
 using RoseMcp.Broker;
 using RoseMcp.Server;
+using RoseMcp.TestSupport;
 
 namespace RoseMcp.UnitTests;
 
@@ -45,10 +46,39 @@ public sealed class ClientFactsTests
 		GitBranch.Of(worktree).ShouldBe("orchid/card");
 	}
 
+	/// <summary>
+	/// A main checkout and a worktree of it are one repository, named by the git directory they share; a worktree's
+	/// own git directory says which in its <c>commondir</c>.
+	/// </summary>
+	[Test]
+	public void A_worktree_belongs_to_the_repository_its_main_checkout_does()
+	{
+		using var root = new TemporaryDirectory();
+		var main = Directory.CreateDirectory(Path.Combine(root.Path, "main")).FullName;
+		var linked = Directory.CreateDirectory(Path.Combine(main, ".git", "worktrees", "card")).FullName;
+		File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
+
+		var worktree = Directory.CreateDirectory(Path.Combine(root.Path, "card")).FullName;
+		File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: ../main/.git/worktrees/card\n");
+
+		var other = Directory.CreateDirectory(Path.Combine(root.Path, "other", ".git")).FullName;
+
+		var repository = Path.Combine(main, ".git");
+		GitBranch.RepositoryOf(Path.Combine(main, "src")).ShouldBe(repository, "found from any folder inside the checkout");
+		GitBranch.RepositoryOf(worktree).ShouldBe(repository);
+		GitBranch.RepositoryOf(Path.GetDirectoryName(other)).ShouldBe(other);
+		GitBranch.RepositoryOf(NowhereDirectory.Path()).ShouldBeNull();
+		GitBranch.RepositoryOf(null).ShouldBeNull();
+
+		GitBranch.CheckoutOf(Path.Combine(main, "src")).ShouldBe(main, "each checkout is its own, though they share a repository");
+		GitBranch.CheckoutOf(worktree).ShouldBe(worktree);
+		GitBranch.CheckoutOf(null).ShouldBeNull();
+	}
+
 	[Test]
 	public void A_folder_outside_any_checkout_has_no_branch()
 	{
-		GitBranch.Of(Path.Combine(Path.GetTempPath(), "rose-no-such-folder", Guid.NewGuid().ToString("N"))).ShouldBeNull();
+		GitBranch.Of(NowhereDirectory.Path()).ShouldBeNull();
 		GitBranch.Of(null).ShouldBeNull();
 		GitBranch.Of("   ").ShouldBeNull();
 	}
@@ -79,21 +109,24 @@ public sealed class ClientFactsTests
 		ClientProcess.Find().ShouldNotBeNull();
 	}
 
-	private sealed class TemporaryDirectory : IDisposable
+	/// <summary>
+	/// A process's directory is read from the process, so this process reads its own as it stands; a process that
+	/// does not exist has none.
+	/// </summary>
+	[Test]
+	public void The_directory_a_process_stands_in_is_read_from_it()
 	{
-		public string Path { get; } = Directory.CreateDirectory(
-			System.IO.Path.Combine(System.IO.Path.GetTempPath(), "rose-branch", Guid.NewGuid().ToString("N"))).FullName;
+		var own = ClientProcess.WorkingDirectoryOf(Environment.ProcessId);
 
-		public void Dispose()
+		if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
 		{
-			try
-			{
-				Directory.Delete(Path, recursive: true);
-			}
-			catch (IOException)
-			{
-				// Left for the temp folder's own clean-up.
-			}
+			own.ShouldBe(Path.TrimEndingDirectorySeparator(Environment.CurrentDirectory));
 		}
+		else
+		{
+			own.ShouldBeNull("only Windows and Linux are read");
+		}
+
+		ClientProcess.WorkingDirectoryOf(int.MaxValue).ShouldBeNull();
 	}
 }

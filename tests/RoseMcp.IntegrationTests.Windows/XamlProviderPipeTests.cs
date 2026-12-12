@@ -229,6 +229,40 @@ public sealed class XamlProviderPipeTests
 	}
 
 	/// <summary>
+	/// A request the host stopped waiting for before the provider had even read it still reaches the provider
+	/// whole, and the request after it is read as itself. The pipe has no output buffer, so a write is done only
+	/// once the far end reads it, and a provider that is busy -- or a test provider whose thread has not been
+	/// scheduled yet -- leaves the host's write waiting out its bound. What the host abandons then has to be a
+	/// whole frame: half of one is a length with nothing behind it, which makes the provider read the next
+	/// request's bytes as this one's body, or wait for good on the rest of it.
+	/// </summary>
+	[Test]
+	public async Task A_request_abandoned_before_the_provider_read_it_arrives_whole_and_the_next_is_read_as_itself()
+	{
+		using var pipe = new XamlProviderPipe(NullLogger.Instance);
+		pipe.Listen().ShouldBeNull();
+
+		using var provider = await GreetAsync(pipe);
+
+		// Nothing is reading yet, so the host's write cannot complete inside the bound.
+		pipe.Request("tree", TimeSpan.FromMilliseconds(100)).ShouldBeNull();
+
+		var serving = Task.Run(async () =>
+		{
+			var (first, tree) = await ReadRequestAsync(provider);
+			tree.ShouldBe("tree");
+			await SendFrameAsync(provider, TapWire.Frame(first, "the tree, late"));
+
+			var (second, selection) = await ReadRequestAsync(provider);
+			selection.ShouldBe("selection");
+			await SendFrameAsync(provider, TapWire.Frame(second, "the selection"));
+		});
+
+		pipe.Request("selection", Patience).ShouldBe("the selection");
+		await serving;
+	}
+
+	/// <summary>
 	/// A press of the panel's Ask button is collected by asking, since the app never speaks first, and each ask names
 	/// the press already held -- which is how the provider knows its press arrived and lets the chip go back to rest.
 	/// A provider with no press answers <c>none</c>, which is an answer and not a silence.
@@ -665,7 +699,17 @@ public sealed class XamlProviderPipeTests
 		pipe.Connected.ShouldBeTrue();
 
 		provider.Dispose();
-		await Task.Delay(250);
+
+		// The pipe's reader is what sees the departure, and its read resumes on a thread-pool thread, so how
+		// soon it is seen is up to the pool rather than the pipe: at the start of a suite whose tests block
+		// pool threads, that is seconds. Waited for up to the bound every other step here is given, rather
+		// than paused for, since a fixed pause is a guess at how busy the machine is -- and a host that never
+		// notices still fails, at the bound.
+		var waited = Stopwatch.StartNew();
+		while (pipe.Connected && waited.Elapsed < Patience)
+		{
+			await Task.Delay(TimeSpan.FromMilliseconds(10));
+		}
 
 		pipe.Connected.ShouldBeFalse("a host that still believes a departed provider is connected never hangs up and never listens again");
 	}

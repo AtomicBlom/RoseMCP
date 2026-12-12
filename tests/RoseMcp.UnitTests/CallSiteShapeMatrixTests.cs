@@ -134,6 +134,48 @@ public sealed class CallSiteShapeMatrixTests
 		Rewrite(Calling("Target(first: a, b)"), Inserted, Dash).ShouldBe("""(first: a, "-", b)""");
 	}
 
+	/// <summary>
+	/// Named arguments written in another order than the parameters keep the order they were written in. Built in
+	/// parameter order, the list would put them back in that order at a site the change has no reason to touch --
+	/// an edit nobody asked for, which also reorders the arguments' side effects, since C# evaluates them as written.
+	/// </summary>
+	[Test]
+	public void Keeps_named_arguments_in_the_order_the_call_site_wrote_them()
+	{
+		Rewrite(Calling("Target(second: b, first: a)"), """string first, string second, string third = "x" """)
+			.ShouldBe("(second: b, first: a)");
+	}
+
+	/// <summary>
+	/// The same, where the change adds an argument the site has to pass. Placed in parameter order it would stand
+	/// positionally after a named argument out of its own position, which C# refuses, so it is named and goes after
+	/// the ones the caller wrote.
+	/// </summary>
+	[Test]
+	public void Names_an_added_argument_rather_than_reorder_the_ones_written()
+	{
+		Rewrite(Calling("Target(second: b, first: a)"), Inserted, Dash).ShouldBe("""(second: b, first: a, separator: "-")""");
+	}
+
+	/// <summary>
+	/// A positional argument after named ones is legal while every named one before it is in its own position, and
+	/// keeping the written order leaves it that way.
+	/// </summary>
+	[Test]
+	public void Keeps_a_positional_argument_after_named_ones_in_their_own_places()
+	{
+		var source = """
+			public static class Fixture
+			{
+				public static int Target(int first, int second, int third, int fourth) => first;
+
+				public static int Use(int a, int b, int c, int d) => Target(first: a, b, fourth: d, third: c);
+			}
+			""";
+
+		Rewrite(source, "int first, int second, int third, int fourth, int fifth = 0").ShouldBe("(first: a, b, fourth: d, third: c)");
+	}
+
 	/// <summary>An optional the call site said nothing about goes on saying nothing about it.</summary>
 	[Test]
 	public void Leaves_an_omitted_optional_omitted()

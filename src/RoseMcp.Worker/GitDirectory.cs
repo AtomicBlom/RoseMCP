@@ -90,9 +90,22 @@ public sealed class GitDirectory
 		return null;
 	}
 
-	/// <summary>Whether a path is inside the git directory rather than out in the working tree.</summary>
-	public bool Contains(string path) =>
-		path.StartsWith(FullPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+	/// <summary>
+	/// Whether a path is the git directory or inside it, rather than out in the working tree.
+	/// <para>
+	/// The directory itself counts. Windows can raise <c>Changed</c> for a directory whose entries git rewrote,
+	/// so rewriting HEAD can report <c>.git</c> as well as <c>.git\HEAD</c>, and a match that only looks
+	/// below the directory passes that event on as a working-tree change. A sibling whose name merely begins
+	/// with the directory's, such as <c>.gitignore</c>, is still out in the working tree.
+	/// </para>
+	/// </summary>
+	public bool Contains(string path)
+	{
+		var trimmed = Path.TrimEndingDirectorySeparator(path);
+		if (trimmed.Equals(FullPath, StringComparison.OrdinalIgnoreCase)) return true;
+
+		return trimmed.StartsWith(FullPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+	}
 
 	/// <summary>
 	/// True while git holds its index lock, which it takes to write the index and the working tree and

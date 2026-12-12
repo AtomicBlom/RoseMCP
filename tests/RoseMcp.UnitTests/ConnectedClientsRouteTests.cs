@@ -106,7 +106,9 @@ public sealed class ConnectedClientsRouteTests
 			Content = new StringContent(new string(' ', 128 * 1024), System.Text.Encoding.UTF8, "application/json"),
 		};
 		huge.Headers.Add(RelayProtocol.RelayHeader, RelayProtocol.NewRelayId());
-		(await http.SendAsync(huge, cancellationToken)).StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+		using var tooLarge = await http.SendAsync(huge, cancellationToken);
+		tooLarge.StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+		tooLarge.Headers.ConnectionClose.ShouldBe(true, "a body refused unread costs the connection, so the client is told not to keep it");
 
 		(await http.GetFromJsonAsync<List<ClientSummary>>("/admin/clients", ContractJson.Options, cancellationToken)).ShouldBeEmpty();
 	}
@@ -160,7 +162,7 @@ public sealed class ConnectedClientsRouteTests
 
 			for (var attempt = 0; attempt < 3; attempt++)
 			{
-				if (await TrayRelay.TryConnectAsync(options, NullLoggerFactory.Instance, cancellationToken) is { } relay) return relay;
+				if (await TrayRelay.TryConnectAsync(options, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, cancellationToken) is { } relay) return relay;
 			}
 
 			throw new InvalidOperationException($"No relay could reach the broker at {Endpoint} in three attempts.");

@@ -16,6 +16,15 @@ public sealed record RenameResult : WorkspaceMutationResult
 	public required IReadOnlyList<string> Conflicts { get; init; }
 
 	/// <summary>
+	/// Uses of the old name that bound to nothing, being ambiguous between the renamed symbol and another
+	/// (<c>CS0104</c>), and were renamed with it, as <c>file:line</c>. Roslyn's renamer leaves them, since nothing
+	/// binds there, and left alone each one binds to the other candidate once the ambiguity is gone -- so a rename
+	/// made to resolve it would quietly retarget the code. Listed because which one each was meant to name is the
+	/// caller's to check.
+	/// </summary>
+	public IReadOnlyList<string> AmbiguousUses { get; init; } = [];
+
+	/// <summary>
 	/// Places in markup that name the old identifier. Not changed -- markup is text to the compiler,
 	/// so a binding that no longer resolves builds and runs and shows nothing. Reported so the one
 	/// breakage no C# tool can see is at least visible.

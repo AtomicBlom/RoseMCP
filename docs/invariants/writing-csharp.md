@@ -9,6 +9,14 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
   touched. Reported, not acted on: making a change complete across solutions means loading them all
   and merging the edits, and that is not always even well defined, since two solutions can build one
   project under configurations with no setting in common.
+- **A rename takes the uses an ambiguity left unbound.** A type named like one an implicit using
+  brings in -- `Lock`, beside `System.Threading.Lock` -- makes every use of it `CS0104`, and renaming
+  it is the usual way out. Roslyn's renamer takes only what binds to the symbol, and those uses bind
+  to nothing, so it leaves them; once the rename lands each one is no longer ambiguous and binds to
+  the other candidate, which can compile, so the rename made to fix the ambiguity retargets the code
+  instead. `RenameService` finds them before renaming, while the ambiguity still names the symbol as
+  a candidate, renames them with it, and lists them in `ambiguousUses`, since which one each was meant
+  to name is the caller's to check.
 - **Whatever writes C# has to end formatted.** Roslyn's formatter honours `.editorconfig` but only
   rewrites the trivia it has reason to touch, so a file it reindents comes out with mixed line
   endings -- which IDE0055 then fails the build over. `Whitespace` is the second pass that fixes

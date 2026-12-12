@@ -193,9 +193,9 @@ public sealed class MemberEditImpactTests
 
 	/// <summary>
 	/// A project that restored into artifacts/ shows no restore output to a probe looking in its obj/, and compiles
-	/// clean. Its errors are restore's only where they already were before the edit: decided after it, the name the
-	/// edit left unresolved would make the project restore's, the edit's own error would leave the answer, and the
-	/// import that fixes it would not be made.
+	/// clean, so none of its errors are restore's: the using an edit leaves out there is reported as the edit's,
+	/// and
+	/// the import that fixes it is made.
 	/// </summary>
 	[Test]
 	public async Task A_clean_project_with_no_restore_output_found_still_owns_the_edits_missing_using()
@@ -226,6 +226,28 @@ public sealed class MemberEditImpactTests
 			fixture.Path("ArtifactsOutput", "Lib", "Numbers.cs"), TestContext.Current!.Execution.CancellationToken);
 
 		written.ShouldContain("using System.Collections.Generic;");
+	}
+
+	/// <summary>
+	/// A project whose package never restored, and whose code takes nothing from it, compiles clean. Its errors are
+	/// restore's only where they already were before the edit: decided after it, the name the edit left unresolved
+	/// would make the project restore's, and a misspelled name, which no import answers, would leave the answer as
+	/// the restore's rather than the edit's.
+	/// </summary>
+	[Test]
+	public async Task A_clean_project_with_no_restore_output_still_owns_the_edits_misspelled_name()
+	{
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", "public Widgte? First { get; }") with
+		{
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldContain(
+			entry => entry.Id == "CS0246" && entry.Project == "Lib", string.Join(" | ", result.Notices));
+		result.Notices.ShouldNotContain(notice => notice.Contains("missing restore", StringComparison.Ordinal));
 	}
 
 	/// <summary>

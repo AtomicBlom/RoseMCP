@@ -70,7 +70,8 @@ public static class EditVerification
 
 		// A project's errors are restore's only where they already were before the edit. Decided after it, the first
 		// name an edit leaves unresolved in a project that compiled clean -- one with no packages, or whose restore
-		// output is somewhere the probe does not look -- would make the project restore's.
+		// output is somewhere the probe does not look -- would make the project restore's, and a name the edit
+		// misspelled, which no import answers, would leave the answer as the restore's.
 		var restores = Restores(before, was);
 
 		// Within such a project only a name that does not resolve is what a missing restore explains, and of the new

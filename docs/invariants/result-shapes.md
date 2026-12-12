@@ -241,11 +241,11 @@ Read before adding a tool, adding a field to a result, or changing an error path
   `preexistingErrorCount`, because a type from a package that never restored is evidence about the
   restore and not the edit. Asked of the errors before the edit, not after: a project with no packages,
   or whose restore output is somewhere the probe does not look, compiles clean, and the first name an
-  edit leaves unresolved there would make it restore's, taking the edit's own error out of the answer
-  and the import that fixes it with it. Of the new unresolved names, only those no import would answer
-  are set aside (`MissingImports.ImportWouldAnswerAsync`): one unresolved name already there makes a
-  project restore's, and the `List<int>` the next edit writes without its `using` is still that edit's,
-  listed, suggested and imported. Only those ids are set aside, on both sides of the edit, so
+  edit leaves unresolved there would make it restore's, and a name the edit misspelled, which no
+  import answers, would leave the answer as the restore's. Of the new unresolved names, only those no
+  import would answer are set aside (`MissingImports.ImportWouldAnswerAsync`): one unresolved name
+  already there makes a project restore's, and the `List<int>` the next edit writes without its
+  `using` is still that edit's, listed, suggested and imported. Only those ids are set aside, on both sides of the edit, so
   `introducedDiagnostics`, `preexistingErrorCount` and `resolvedDiagnosticCount` cover the same errors:
   a type mismatch, or a member missing from a type that did resolve, is counted as any other error is,
   in a restore's project or not. And the errors already there are said to be somewhere: a count alone

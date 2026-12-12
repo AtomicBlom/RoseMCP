@@ -70,46 +70,44 @@ public static class EditVerification
 
 		// A project's errors are restore's only where they already were before the edit. Decided after it, the first
 		// name an edit leaves unresolved in a project that compiled clean -- one with no packages, or whose restore
-		// output is somewhere the probe does not look -- would make the project restore's, and the edit's own error
-		// would leave the answer along with the import that fixes it.
+		// output is somewhere the probe does not look -- would make the project restore's.
 		var restores = Restores(before, was);
 
-		// Within such a project only a name that does not resolve is set aside, being all a missing restore explains;
-		// any other error the edit makes there is the edit's. Introduced and resolved are both counted over what is
-		// kept, so neither counts what the other leaves out.
-		bool SetAside(DiagnosticEntry entry) =>
-			restores.Contains(entry.Project) && DiagnosticsService.IsUnresolvedName(entry.Id);
+		// Within such a project only a name that does not resolve is what a missing restore explains, and of the new
+		// ones only those no import would answer: a project already reading as unrestored, because of one unresolved
+		// name somebody wrote, still owns the List<int> the next edit writes without its using, and that error has to
+		// stay where its suggestion and its automatic import come from.
+		bool Unresolved(DiagnosticEntry entry) => restores.Contains(entry.Project) && DiagnosticsService.IsUnresolvedName(entry.Id);
 
-		var (introduced, resolved) = DiagnosticDelta.Compare(
-			[.. was.Where(entry => !SetAside(entry))], [.. now.Where(entry => !SetAside(entry))], movement);
-		var (introducedAside, _) = DiagnosticDelta.Compare(
-			[.. was.Where(SetAside)], [.. now.Where(SetAside)], movement);
+		var (newUnresolved, _) = DiagnosticDelta.Compare([.. was.Where(Unresolved)], [.. now.Where(Unresolved)], movement);
+		var importable = await MissingImports.ImportWouldAnswerAsync(after, newUnresolved, cancellationToken);
 
-		// Every error in a restore's project is named with its project's count rather than counted with the rest,
-		// on either side of the edit, except a new one this edit made, which is listed as introduced.
-		var standing = now.Where(entry => !restores.Contains(entry.Project)).ToArray();
-		var introducedStanding = introduced.Where(entry => !restores.Contains(entry.Project)).ToArray();
-		var introducedInRestores = introduced.Where(entry => restores.Contains(entry.Project)).ToArray();
+		bool SetAside(DiagnosticEntry entry) => Unresolved(entry) && !importable.Contains(entry);
+
+		// Every count is over the same errors, the ones not set aside, on both sides of the edit: introduced, resolved,
+		// and those already there.
+		var kept = now.Where(entry => !SetAside(entry)).ToArray();
+		var (introduced, resolved) = DiagnosticDelta.Compare([.. was.Where(entry => !SetAside(entry))], kept, movement);
 
 		var ordered = Ordered(introduced, nearest);
 		var unread = UnreadConfigs(before.Solution, after, analyzed);
 		var fromAnalyzer = await FromAnalyzerAsync(diagnostics, after, projects, analyzed, cancellationToken);
-		var analyzerStanding = standing.Where(fromAnalyzer).ToArray();
-		var analyzerIntroduced = introducedStanding.Where(fromAnalyzer).ToArray();
+		var analyzerKept = kept.Where(fromAnalyzer).ToArray();
+		var analyzerIntroduced = introduced.Where(fromAnalyzer).ToArray();
 
 		return new Verification
 		{
 			Ran = true,
 			Introduced = ordered,
 			ResolvedCount = resolved,
-			PreexistingCount = Math.Max(0, standing.Length - introducedStanding.Length),
-			PreexistingIn = Remaining(standing, introducedStanding, entry => entry.Project),
-			PreexistingAnalyzerCount = Math.Max(0, analyzerStanding.Length - analyzerIntroduced.Length),
+			PreexistingCount = Math.Max(0, kept.Length - introduced.Count),
+			PreexistingIn = Remaining(kept, introduced, entry => entry.Project),
+			PreexistingAnalyzerCount = Math.Max(0, analyzerKept.Length - analyzerIntroduced.Length),
 
 			// By path, which the broker names relative to the caller: two files called Program.cs are two files.
-			PreexistingAnalyzerFiles = Remaining(analyzerStanding, analyzerIntroduced, entry => entry.FilePath ?? string.Empty),
-			Unrestored = Remaining([.. now.Where(entry => restores.Contains(entry.Project))], introducedInRestores, entry => entry.Project),
-			IntroducedInUnrestored = introducedAside.Count,
+			PreexistingAnalyzerFiles = Remaining(analyzerKept, analyzerIntroduced, entry => entry.FilePath ?? string.Empty),
+			Unrestored = Remaining([.. now.Where(SetAside)], [], entry => entry.Project),
+			IntroducedInUnrestored = newUnresolved.Count - importable.Count,
 			Projects = projects,
 			AnalyzedProjects = analyzed,
 			Notices = [.. AnalyzerNotices(projects, analyzed), .. unread.Select(Describe)],

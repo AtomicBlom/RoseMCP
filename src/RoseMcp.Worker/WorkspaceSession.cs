@@ -235,7 +235,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 				{
 					Solution = _current,
 					Revision = Revision,
-					RestoreFailed = Load.Restore?.Failed ?? [],
+					RestoreFailed = Load.Restore?.FailedPaths ?? [],
 					Stale = true,
 					Notices = notices,
 				};
@@ -334,7 +334,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 		{
 			Solution = _current,
 			Revision = Revision,
-			RestoreFailed = Load.Restore?.Failed ?? [],
+			RestoreFailed = Load.Restore?.FailedPaths ?? [],
 			Notices = notices,
 		};
 	}

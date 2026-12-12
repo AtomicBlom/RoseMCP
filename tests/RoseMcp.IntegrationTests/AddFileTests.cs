@@ -215,6 +215,43 @@ public sealed class AddFileTests
 	}
 
 	/// <summary>
+	/// A project whose package never restored still owns the name a file added there leaves unresolved, where an
+	/// import answers it. Compiling clean, the project is not restore's at all; holding a name nothing can import,
+	/// it is, and the <c>List&lt;int&gt;</c> the next file writes without its using is still that file's error.
+	/// Either way the import is made, rather than the error set aside with the restore's and the import with it.
+	/// </summary>
+	[Test]
+	public async Task Adds_the_import_in_a_project_whose_package_never_restored()
+	{
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		const string Bag = "public sealed class Bag\n{\n    public List<int> Items { get; } = [];\n}";
+
+		var clean = await AddAsync(session, fixture.Path("AbsentAnalyzer", "Lib", "Bag.cs"), Bag);
+
+		clean.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", clean.Notices));
+		clean.ImportsAdded.ShouldContain(line => line.Contains("System.Collections.Generic", StringComparison.Ordinal));
+
+		await AddAsync(
+			session,
+			fixture.Path("AbsentAnalyzer", "Lib", "Widgets.cs"),
+			"public sealed class Widgets\n{\n    public Widget? First { get; }\n}");
+
+		var path = fixture.Path("AbsentAnalyzer", "Lib", "Crate.cs");
+		var unrestored = await AddAsync(session, path, Bag.Replace("Bag", "Crate", StringComparison.Ordinal));
+		var notices = string.Join(" | ", unrestored.Notices);
+
+		unrestored.Notices.ShouldContain(
+			notice => notice.StartsWith("Lib has errors that read as a missing restore", StringComparison.Ordinal), notices);
+		unrestored.IntroducedDiagnostics.ShouldBeEmpty(notices);
+
+		var text = await File.ReadAllTextAsync(path, TestContext.Current!.Execution.CancellationToken);
+
+		text.ShouldContain("using System.Collections.Generic;", Case.Sensitive);
+	}
+
+	/// <summary>
 	/// A name in two namespaces is reported rather than resolved. The wrong import compiles and
 	/// binds to the wrong type, which is the failure with no symptom at all.
 	/// </summary>

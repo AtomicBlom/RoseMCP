@@ -465,7 +465,7 @@ public sealed class WriteResultTests
 
 		var notice = verification.UnrestoredNotice().ShouldNotBeNull();
 
-		notice.ShouldContain("so its 1 error, which is new, is counted apart from this edit's");
+		notice.ShouldContain("so its error, which is new, is counted apart from this edit's");
 		notice.ShouldNotContain("(s)");
 	}
 

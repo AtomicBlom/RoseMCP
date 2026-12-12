@@ -185,14 +185,16 @@ public sealed class DiagnosticsService(ILogger<DiagnosticsService> logger)
 	/// <param name="projectPath">The project file, or null for a project with none, whose errors are never restore's.</param>
 	/// <param name="errorIds">The ids of the project's errors.</param>
 	/// <param name="restoreFailed">
-	/// The projects, by file name, whose own restore failed at the load (<see cref="WorkspaceSnapshot.RestoreFailed"/>).
+	/// The projects, by full path, whose own restore failed at the load (<see cref="WorkspaceSnapshot.RestoreFailed"/>):
+	/// by path, since a solution can hold two projects of one file name and only one of them failed.
 	/// </param>
 	public static bool AreRestores(string? projectPath, IEnumerable<string> errorIds, IReadOnlyCollection<string> restoreFailed)
 	{
 		if (projectPath is null) return false;
 		if (!errorIds.Any(IsUnresolvedName)) return false;
 
-		var failedItsOwn = restoreFailed.Contains(Path.GetFileName(projectPath), StringComparer.OrdinalIgnoreCase);
+		var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+		var failedItsOwn = restoreFailed.Contains(Path.GetFullPath(projectPath), paths);
 
 		return failedItsOwn || RestoreRunner.HasNoRestoreOutput(projectPath);
 	}

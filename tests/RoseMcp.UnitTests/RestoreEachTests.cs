@@ -43,6 +43,7 @@ public sealed class RestoreEachTests : IDisposable
 
 		report.Succeeded.ShouldBe(false);
 		report.Failed.ShouldBe(["Mobile.csproj"]);
+		report.FailedPaths.ShouldBe([Path.GetFullPath(mobile)], "by path, since two projects can share a file name");
 		report.Unrestored.ShouldBe(["Mobile.csproj"]);
 		report.Output.ShouldNotBeNull().ShouldStartWith("Mobile.csproj:");
 		report.Output.ShouldContain("The solution's restore:", Case.Sensitive, "the solution's own output stays beside each project's");

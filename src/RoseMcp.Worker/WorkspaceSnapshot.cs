@@ -29,8 +29,8 @@ public sealed record WorkspaceSnapshot
 	public IReadOnlyList<string> Notices { get; init; } = [];
 
 	/// <summary>
-	/// The projects, by file name, whose own restore failed at the load this snapshot comes from
-	/// (<see cref="Contracts.RestoreReport.Failed"/>), empty where every project restored or restore did not run.
+	/// The projects, by full path, whose own restore failed at the load this snapshot comes from
+	/// (<see cref="Contracts.RestoreReport.FailedPaths"/>), empty where every project restored or restore did not run.
 	/// <para>
 	/// Carried here because disk cannot say it: a project whose restore failed can keep the assets file of a restore
 	/// that once worked, so the probe for restore output finds one, while the packages it names may be gone or out

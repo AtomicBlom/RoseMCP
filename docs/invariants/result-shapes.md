@@ -234,19 +234,23 @@ Read before adding a tool, adding a field to a result, or changing an error path
   its error count instead of listing them. The trimmed half stays one argument away (`includeProjects`,
   or naming the project), and neither is trimmed where it is a diff's baseline -- verification
   compares the whole solution before and after, and leaving a project out there hides what an edit
-  broke in it. What verification reports is held to the same rule: a compiled project whose errors
+  broke in it. What verification reports is held to the same rule: in a compiled project whose errors
   were restore's before the edit (`DiagnosticsService.AreRestores`: a name that does not resolve, where
-  no restore output was found or the project's own restore failed) is named with its count, its errors
-  neither `introducedDiagnostics` nor `preexistingErrorCount`, because a new name that does not resolve
-  there -- a member of a type whose base is in a missing package -- is evidence about the restore and
-  not the edit. Asked of the errors before the edit, not after: a project with no packages, or whose
-  restore output is somewhere the probe does not look, compiles clean, and the first name an edit
-  leaves unresolved there would make it restore's, taking the edit's own error out of the answer and
-  the import that fixes it with it. And only a name that does not resolve is set aside: any other
-  error the edit makes there is in `introducedDiagnostics`, and `resolvedDiagnosticCount` is counted
-  over the same errors that list is. And the errors already there are said to be somewhere: a count
-  alone reads as breakage nobody can place, so a write names the projects holding them, and the files
-  holding the analyzer ones by path, since two files of one name are two files.
+  no restore output was found or the project's own restore failed, matched by path), the names that do
+  not resolve are named with their count, in neither `introducedDiagnostics` nor
+  `preexistingErrorCount`, because a type from a package that never restored is evidence about the
+  restore and not the edit. Asked of the errors before the edit, not after: a project with no packages,
+  or whose restore output is somewhere the probe does not look, compiles clean, and the first name an
+  edit leaves unresolved there would make it restore's, taking the edit's own error out of the answer
+  and the import that fixes it with it. Of the new unresolved names, only those no import would answer
+  are set aside (`MissingImports.ImportWouldAnswerAsync`): one unresolved name already there makes a
+  project restore's, and the `List<int>` the next edit writes without its `using` is still that edit's,
+  listed, suggested and imported. Only those ids are set aside, on both sides of the edit, so
+  `introducedDiagnostics`, `preexistingErrorCount` and `resolvedDiagnosticCount` cover the same errors:
+  a type mismatch, or a member missing from a type that did resolve, is counted as any other error is,
+  in a restore's project or not. And the errors already there are said to be somewhere: a count alone
+  reads as breakage nobody can place, so a write names the projects holding them, and the files holding
+  the analyzer ones by path, since two files of one name are two files.
 - **A restore that one project failed is that project's reason.** A solution's restore stops at the
   first project it cannot take -- a platform whose workload is not installed, `NETSDK1147` -- and
   writes every other project nothing, though each restores on its own. Reported as the solution's

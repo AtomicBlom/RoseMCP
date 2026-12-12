@@ -45,20 +45,26 @@ public sealed record Verification
 
 	/// <summary>
 	/// The compiled projects whose errors were restore's before the edit (<see cref="DiagnosticsService.AreRestores"/>),
-	/// with how many errors each has now that are not in <see cref="Introduced"/>.
+	/// with how many of their errors are set aside: names that do not resolve, which a missing restore explains.
 	/// <para>
-	/// Those errors are in neither <see cref="Introduced"/> nor <see cref="PreexistingCount"/>. A project whose
+	/// Those errors are in none of <see cref="Introduced"/>, <see cref="PreexistingCount"/> and
+	/// <see cref="ResolvedCount"/>, on either side of the edit, so the three cover the same errors. A project whose
 	/// packages resolve to nothing has thousands of errors that say only that, and counted with the rest they bury
-	/// the one this edit made; a new name that does not resolve there is evidence about the restore, not about the
-	/// edit. Named instead, as a solution-wide <c>rose_diagnostics</c> names them. Asked of the errors before the
-	/// edit, so a project that compiled clean is never made restore's by the edit's own unresolved name; and only
-	/// a name that does not resolve is set aside, so any other error the edit makes there is still in
-	/// <see cref="Introduced"/>.
+	/// the one this edit made; a type from a package that never restored is evidence about the restore, not about
+	/// the edit. Named instead, as a solution-wide <c>rose_diagnostics</c> names them. Asked of the errors before the
+	/// edit, so a project that compiled clean is never made restore's by the edit's own unresolved name. Only a name
+	/// that does not resolve is set aside, so any other error there is counted as anywhere else; and of the new ones,
+	/// only a name no import would answer (<see cref="MissingImports.ImportWouldAnswerAsync"/>), so the
+	/// <c>List&lt;int&gt;</c> an edit writes without its <c>using</c> in such a project is still in
+	/// <see cref="Introduced"/>, where its suggestion and its automatic import come from.
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<Tally> Unrestored { get; init; } = [];
 
-	/// <summary>How many of the errors in <see cref="Unrestored"/> were not there before the edit: new names that do not resolve.</summary>
+	/// <summary>
+	/// How many of the errors in <see cref="Unrestored"/> were not there before the edit: new names that do not resolve and that no import
+	/// would answer.
+	/// </summary>
 	public int IntroducedInUnrestored { get; init; }
 
 	/// <summary>
@@ -89,7 +95,7 @@ public sealed record Verification
 		return $"{Listed(Unrestored.Select(project => project.Name), "project")} {(one ? "has" : "have")} errors that read as a "
 			+ "missing restore -- names that do not resolve, where no restore output was found or the project's own restore "
 			+ "failed -- so "
-			+ $"{(one ? "its" : "their")} {Plural(errors, "error")}{fresh} {(errors == 1 ? "is" : "are")} counted apart from this edit's, in neither "
+			+ $"{(one ? "its" : "their")} {(errors == 1 ? "error" : Plural(errors, "error"))}{fresh} {(errors == 1 ? "is" : "are")} counted apart from this edit's, in neither "
 			+ "introducedDiagnostics nor preexistingErrorCount. rose_workspace_status says what restore did; rose_diagnostics "
 			+ "with project lists them.";
 	}

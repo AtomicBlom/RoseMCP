@@ -178,8 +178,8 @@ public sealed class RestoreOutputTests
 	/// <summary>
 	/// A project whose own restore failed at the load can still hold the assets file of a restore that once worked,
 	/// naming packages that are gone, so the probe finds output and its unresolved names would read as its code's.
-	/// The restore report's word for it is what makes them restore's; and even then only a name that does not
-	/// resolve is, since nothing else is what a missing package explains.
+	/// The restore report's word for it is what makes them restore's, matched by the project's path; and even then
+	/// only a name that does not resolve is, since nothing else is what a missing package explains.
 	/// </summary>
 	[Test]
 	public void A_project_whose_own_restore_failed_has_restores_errors_though_it_kept_old_output()
@@ -192,8 +192,31 @@ public sealed class RestoreOutputTests
 			HasNoRestoreOutput(project.File).ShouldBeFalse("the old output is still there");
 
 			DiagnosticsService.AreRestores(project.File, ["CS0246"], []).ShouldBeFalse();
-			DiagnosticsService.AreRestores(project.File, ["CS0246"], ["mobile.csproj"]).ShouldBeTrue();
-			DiagnosticsService.AreRestores(project.File, ["CS1503"], ["Mobile.csproj"]).ShouldBeFalse();
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], [project.File]).ShouldBeTrue();
+			DiagnosticsService.AreRestores(project.File, ["CS1503"], [project.File]).ShouldBeFalse();
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A solution can hold two projects of one file name -- a <c>Tests.csproj</c> beside each library -- and the
+	/// restore that failed was one of them. Matched by file name, the other would have its unresolved names set
+	/// aside as restore's though its own restore worked, and an edit's error there would leave the answer.
+	/// </summary>
+	[Test]
+	public void A_project_sharing_a_file_name_with_one_whose_restore_failed_is_not_restores()
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var core = StageProject(root.CreateSubdirectory("Core"), "Tests", assets: "{}", cache: Cache(success: true));
+			var shop = StageProject(root.CreateSubdirectory("Shop"), "Tests", assets: "{}", cache: Cache(success: true));
+
+			DiagnosticsService.AreRestores(core.File, ["CS0246"], [shop.File]).ShouldBeFalse("Shop's Tests failed, not Core's");
+			DiagnosticsService.AreRestores(shop.File, ["CS0246"], [shop.File]).ShouldBeTrue();
 		}
 		finally
 		{

@@ -273,6 +273,85 @@ public sealed class MemberEditImpactTests
 	}
 
 	/// <summary>
+	/// One unresolved name already there makes a project whose package never restored read as restore's, and the
+	/// next edit there still owns the error it makes where an import answers it: the <c>List&lt;int&gt;</c> written
+	/// without its using is listed as introduced and imported, while a name nothing could import is set aside with
+	/// the one already there.
+	/// </summary>
+	[Test]
+	public async Task An_edit_in_a_restores_project_still_owns_a_name_an_import_answers()
+	{
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
+		var cancellationToken = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("AbsentAnalyzer", "Lib", "Widgets.cs"),
+			"namespace Lib;\n\npublic sealed class Widgets\n{\n\tpublic Widget? First { get; }\n}\n",
+			cancellationToken);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		const string Member = "public List<int> Values { get; } = [];";
+
+		var left = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member) with
+		{
+			ResolveUsings = false,
+			Apply = false,
+		});
+
+		left.IntroducedDiagnostics.ShouldContain(entry => entry.Id == "CS0246", string.Join(" | ", left.Notices));
+		left.Notices.ShouldContain(
+			notice => notice.StartsWith("Lib has errors that read as a missing restore", StringComparison.Ordinal)
+				&& notice.Contains("so its error is counted apart", StringComparison.Ordinal),
+			string.Join(" | ", left.Notices));
+
+		var unimportable = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", "public Gadget? Other { get; }") with
+		{
+			Apply = false,
+		});
+
+		unimportable.IntroducedDiagnostics.ShouldBeEmpty("a name nothing could import is the restore's");
+		unimportable.Notices.ShouldContain(notice => notice.Contains("2 errors, 1 of them new,", StringComparison.Ordinal));
+
+		var resolved = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member));
+
+		resolved.Applied.ShouldBeTrue();
+		resolved.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", resolved.Notices));
+
+		var written = await File.ReadAllTextAsync(fixture.Path("AbsentAnalyzer", "Lib", "Numbers.cs"), cancellationToken);
+
+		written.ShouldContain("using System.Collections.Generic;");
+	}
+
+	/// <summary>
+	/// Only a name that does not resolve is set aside as restore's, and on both sides of an edit, so
+	/// introducedDiagnostics, preexistingErrorCount and resolvedDiagnosticCount cover the same errors. A type mismatch
+	/// already in a restore's project is counted as already there, as it would be anywhere else.
+	/// </summary>
+	[Test]
+	public async Task An_error_a_missing_restore_does_not_explain_is_counted_as_already_there()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Unrestored", "Broken", "Count.cs"),
+			"namespace Broken;\n\npublic static class Count\n{\n\tpublic static int Wrong() => \"text\";\n}\n",
+			TestContext.Current!.Execution.CancellationToken);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Broken.Uses", "public int Other => 1;") with
+		{
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", result.Notices));
+		result.PreexistingErrorCount.ShouldBe(1, "Broken's type mismatch, and none of its unresolved names");
+		result.Notices.ShouldContain("The error already there is in Broken.");
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has errors that read as a missing restore", StringComparison.Ordinal));
+	}
+
+	/// <summary>
 	/// A public member reshaped breaks its dependents by construction, so the projects that reference
 	/// this one are compiled too. Checking only the file's own would report a clean edit at exactly the
 	/// moment it is not one -- which is the confident-answer-to-a-different-question this whole surface

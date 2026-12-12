@@ -235,6 +235,15 @@ Read before adding a tool, adding a field to a result, or changing an error path
   or naming the project), and neither is trimmed where it is a diff's baseline -- verification
   compares the whole solution before and after, and leaving a project out there hides what an edit
   broke in it.
+- **A restore that one project failed is that project's reason.** A solution's restore stops at the
+  first project it cannot take -- a platform whose workload is not installed, `NETSDK1147` -- and
+  writes every other project nothing, though each restores on its own. Reported as the solution's
+  failure, that blocks every answer, names no project, and leaves the rest without their packages, so
+  their errors describe the missing restore rather than their code. So `RestoreRunner` restores each
+  stale project on its own once the solution's restore fails, and `restore.failed` lists the ones that
+  fail that too; the reason then covers those projects by name, as `MayAffectSomeProjects`, and says
+  the codes they failed on. A package source that cannot be reached (`NU1301`) fails every project
+  alike, so it stops the pass and stays the solution's reason.
 - **A fixer that declines is the same as no fixer.** `rose_list_code_fixes` dropped a diagnostic
   whose providers offered nothing from `fixes` and from `unfixableIds` both, so it disappeared from
   the answer entirely -- which is exactly what the second list exists to prevent. CS0103 is what

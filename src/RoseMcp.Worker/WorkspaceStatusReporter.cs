@@ -595,6 +595,22 @@ public static partial class WorkspaceStatusReporter
 		Path.GetFileNameWithoutExtension(failure.Project);
 
 	/// <summary>
+	/// The reason for a solution whose restore failed and whose projects were then restored one at a time, naming
+	/// the ones that failed that too. Only those are missing their packages, so the reason covers them rather than
+	/// the solution, and says what they failed on, since that is usually a workload or a platform rather than code.
+	/// </summary>
+	public static string FailedRestoreReason(RestoreReport restore)
+	{
+		var codes = RestoreErrorCodes(restore.Output).ToArray();
+		var on = codes.Length > 0 ? $" ({string.Join(", ", codes)})" : string.Empty;
+		var names = restore.Failed.Select(Path.GetFileNameWithoutExtension).OfType<string>();
+
+		return $"Restore failed for {Count(restore.Failed.Count, "project", "projects")}{on}: {Name(names)}. "
+			+ "Every other project was restored on its own, so only these are missing their packages, and the "
+			+ "errors in them describe that rather than their code. restore.output says why each failed.";
+	}
+
+	/// <summary>
 	/// The one reason covering projects left with no restore output, or null when none were.
 	/// <para>
 	/// Separate from the restore-failed reason and reached only when that one did not fire: a restore
@@ -1019,16 +1035,17 @@ public static partial class WorkspaceStatusReporter
 	private static partial Regex ProcessedProject();
 
 	/// <summary>
-	/// The NuGet error codes a failed restore's output names, each once: what a failed restore is about, so a
-	/// restore accepted as failing on an unreachable feed is not taken to cover one that fails on a missing
-	/// package. Empty where the output names none, and the reason is then about its own wording.
+	/// The NuGet and SDK error codes a failed restore's output names, each once: what a failed restore is about,
+	/// so a restore accepted as failing on an unreachable feed is not taken to cover one that fails on a missing
+	/// package, or on a workload that is not installed (<c>NETSDK1147</c>). Empty where the output names none, and
+	/// the reason is then about its own wording.
 	/// </summary>
 	public static IEnumerable<string> RestoreErrorCodes(string? output) =>
 		string.IsNullOrEmpty(output)
 			? []
 			: NuGetErrorCode().Matches(output).Select(match => match.Value).Distinct(StringComparer.OrdinalIgnoreCase);
 
-	[GeneratedRegex(@"\bNU\d{4}\b", RegexOptions.CultureInvariant)]
+	[GeneratedRegex(@"\b(?:NU|NETSDK)\d{4}\b", RegexOptions.CultureInvariant)]
 	private static partial Regex NuGetErrorCode();
 
 	private static IReadOnlyList<WorkspaceReason> CollectDegradedReasons(
@@ -1041,7 +1058,15 @@ public static partial class WorkspaceStatusReporter
 	{
 		var reasons = new List<WorkspaceReason>();
 
-		if (restore is { Ran: true, Succeeded: false })
+		if (restore is { Ran: true, Succeeded: false, Failed.Count: > 0 })
+		{
+			reasons.Add(WorkspaceReason.Of(
+				ReasonKinds.RestoreFailed,
+				HealthEffect.MayAffectSomeProjects,
+				FailedRestoreReason(restore),
+				restore.Failed.Select(Path.GetFileNameWithoutExtension).OfType<string>()));
+		}
+		else if (restore is { Ran: true, Succeeded: false })
 		{
 			reasons.Add(WorkspaceReason.Of(
 				ReasonKinds.RestoreFailed,

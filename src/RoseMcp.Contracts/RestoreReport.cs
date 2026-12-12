@@ -32,4 +32,20 @@ public sealed record RestoreReport
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<string> Unrestored { get; init; } = [];
+
+	/// <summary>
+	/// The projects whose own restore failed, by file name, once the solution's had.
+	/// <para>
+	/// A solution's restore stops at the first project it cannot take -- one targeting a platform whose workload is
+	/// not installed fails it with <c>NETSDK1147</c> -- and leaves every other project behind it unrestored, though
+	/// each restores on its own. So when the solution's restore fails, each project it left stale is restored on its
+	/// own, and only those that fail that too are listed here: they and nothing else are missing their packages.
+	/// </para>
+	/// <para>
+	/// Empty where the solution's restore succeeded, where every project then restored on its own (and
+	/// <see cref="Succeeded"/> is true), and where a package source could not be reached, since then no project can
+	/// restore and the failure belongs to the solution rather than to any project in it.
+	/// </para>
+	/// </summary>
+	public IReadOnlyList<string> Failed { get; init; } = [];
 }

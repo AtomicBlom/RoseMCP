@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using Microsoft.Extensions.Logging;
 
@@ -19,7 +20,7 @@ namespace RoseMcp.Worker;
 /// empty and generators silently produce nothing.
 /// </para>
 /// </summary>
-public sealed class RestoreRunner(ILogger<RestoreRunner> logger)
+public sealed partial class RestoreRunner(ILogger<RestoreRunner> logger)
 {
 	/// <summary>Restore is slow and this runs on the open path, so give it real headroom.</summary>
 	private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(10);
@@ -55,10 +56,26 @@ public sealed class RestoreRunner(ILogger<RestoreRunner> logger)
 		logger.LogInformation("Running dotnet restore. {Reason}", reason);
 		progress?.Report("Running dotnet restore");
 
+		var started = DateTime.UtcNow;
 		var (exitCode, output) = await RunAsync(solutionPath, build, cancellationToken);
 		var succeeded = exitCode == 0;
+		var tail = succeeded ? null : Tail(output);
+		IReadOnlyList<string> failed = [];
 
-		if (!succeeded) logger.LogWarning("dotnet restore failed with exit code {ExitCode}.", exitCode);
+		if (!succeeded)
+		{
+			logger.LogWarning("dotnet restore failed with exit code {ExitCode}.", exitCode);
+
+			if (await RestoreEachAsync(stale, started, build, progress, cancellationToken) is { } each)
+			{
+				failed = each.Failed;
+				succeeded = failed.Count == 0;
+				tail = succeeded ? null : each.Output;
+				reason += succeeded
+					? " The solution's restore failed, and each project was then restored on its own."
+					: $" The solution's restore failed, and {failed.Count} project(s) failed their own restore too.";
+			}
+		}
 
 		// Every project, not the stale ones alone. What restore did is now on disk, and a project that
 		// looked fresh can still hold a cache recording its own failure inside a run that exited 0.
@@ -79,10 +96,72 @@ public sealed class RestoreRunner(ILogger<RestoreRunner> logger)
 			Ran = true,
 			Reason = reason,
 			Succeeded = succeeded,
-			Output = succeeded ? null : Tail(output),
+			Output = tail,
 			Unrestored = unrestored,
+			Failed = failed,
 		};
 	}
+
+	/// <summary>
+	/// Restores each of <paramref name="stale"/> on its own, after the solution's restore failed, and says which
+	/// failed that too; or null where a package source could not be reached, since then none of them can restore.
+	/// <para>
+	/// A solution's restore stops at the first project it cannot take. A project targeting a platform whose
+	/// workload is not installed fails it with <c>NETSDK1147</c>, and every other project in the solution is left
+	/// with no restore output, so its package references resolve to nothing -- though <c>dotnet restore</c> of each
+	/// one alone succeeds. Restored one at a time, only the projects that really cannot restore stay unrestored.
+	/// </para>
+	/// <para>
+	/// One at a time, because each restore also restores the projects it references, and two at once would write
+	/// the same assets files. A project restored since <paramref name="since"/> without a recorded failure came
+	/// with an earlier one and is not restored again.
+	/// </para>
+	/// </summary>
+	private async Task<(IReadOnlyList<string> Failed, string? Output)?> RestoreEachAsync(
+		IReadOnlyList<string> stale,
+		DateTime since,
+		BuildProperties? build,
+		IWorkProgress? progress,
+		CancellationToken cancellationToken)
+	{
+		var failed = new List<string>();
+		var output = new StringBuilder();
+
+		foreach (var project in stale)
+		{
+			if (RestoredSince(project, since)) continue;
+
+			var name = Path.GetFileName(project);
+			progress?.Report($"Running dotnet restore on {name} alone");
+
+			var (exitCode, text) = await RunAsync(project, build, cancellationToken);
+			if (exitCode == 0) continue;
+
+			if (UnreachableSource().IsMatch(text))
+			{
+				logger.LogWarning("dotnet restore of {Project} could not reach a package source, so no project can restore.", name);
+
+				return null;
+			}
+
+			logger.LogWarning("dotnet restore of {Project} failed on its own too, with exit code {ExitCode}.", name, exitCode);
+			failed.Add(name);
+			output.Append(name).Append(":\n").Append(Tail(text, lines: 10)).Append('\n');
+		}
+
+		return (failed, failed.Count == 0 ? null : output.ToString().Trim());
+	}
+
+	/// <summary>Whether this project has restore output written since <paramref name="since"/>, and not a failure.</summary>
+	private static bool RestoredSince(string projectPath, DateTime since) =>
+		!HasNoRestoreOutput(projectPath) && AssetsFiles(projectPath).Any(assets => File.GetLastWriteTimeUtc(assets) >= since);
+
+	/// <summary>
+	/// <c>NU1301</c>: a package source could not be loaded. Every project restoring from that source fails the same
+	/// way, so restoring them one at a time would only take that much longer to say so.
+	/// </summary>
+	[GeneratedRegex(@"\bNU1301\b", RegexOptions.CultureInvariant)]
+	private static partial Regex UnreachableSource();
 
 	/// <summary>
 	/// Which of these projects has no usable restore output, by file name.
@@ -214,20 +293,20 @@ public sealed class RestoreRunner(ILogger<RestoreRunner> logger)
 	}
 
 	private static async Task<(int ExitCode, string Output)> RunAsync(
-		string solutionPath,
+		string target,
 		BuildProperties? build,
 		CancellationToken cancellationToken)
 	{
 		var startInfo = new ProcessStartInfo("dotnet")
 		{
-			WorkingDirectory = Path.GetDirectoryName(solutionPath),
+			WorkingDirectory = Path.GetDirectoryName(target),
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,
 			UseShellExecute = false,
 			CreateNoWindow = true,
 		};
 		startInfo.ArgumentList.Add("restore");
-		startInfo.ArgumentList.Add(solutionPath);
+		startInfo.ArgumentList.Add(target);
 
 		// The same properties the load will use. A repository that derives its target framework from
 		// the configuration also derives where restore writes project.assets.json, so restoring under

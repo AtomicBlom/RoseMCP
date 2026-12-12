@@ -73,6 +73,41 @@ public sealed class WorkspaceHealthShapeTests
 		reason.Id.ShouldBe($"{ReasonKinds.Unrestored}:Legacy.Tests+1");
 	}
 
+	/// <summary>
+	/// A solution whose restore failed while every project but one restored on its own is not blocked as a whole:
+	/// the reason covers the project that failed, by name, and says what it failed on, so a workload that is not
+	/// installed reads as that project's problem rather than the solution's.
+	/// </summary>
+	[Test]
+	public async Task A_restore_that_failed_for_some_projects_covers_those_by_name(CancellationToken cancellationToken)
+	{
+		using var workspace = new AdhocWorkspace();
+
+		var report = await DescribeAsync(
+			workspace.CurrentSolution,
+			Path.Combine(Path.GetTempPath(), "Shop.slnx"),
+			[],
+			new RestoreReport
+			{
+				Ran = true,
+				Reason = "Ran.",
+				Succeeded = false,
+				Output = "Mobile.csproj:\nerror NETSDK1147: To build this project, the following workloads must be installed: android",
+				Unrestored = ["Mobile.csproj"],
+				Failed = ["Mobile.csproj"],
+			},
+			[],
+			revision: 1,
+			loadSeconds: 1,
+			cancellationToken);
+
+		var reason = report.Health.ShouldHaveSingleItem();
+		reason.Kind.ShouldBe(ReasonKinds.RestoreFailed);
+		reason.Effect.ShouldBe(HealthEffect.MayAffectSomeProjects);
+		reason.Projects.ShouldBe(["Mobile"]);
+		reason.Line.ShouldBe("Restore failed for 1 project (NETSDK1147): Mobile.");
+	}
+
 	/// <summary>Each XAML reason is a kind of its own, covering only the projects it names.</summary>
 	[Test]
 	public void Xaml_reasons_cover_the_projects_they_name()

@@ -49,7 +49,11 @@ public abstract class RelayUpstream : IAsyncDisposable
 	/// </summary>
 	/// <param name="client">What the relay knows of its session.</param>
 	/// <param name="cancellationToken">Ends the attempt, when the relay does or its budget runs out.</param>
-	public virtual Task IntroduceAsync(RelayClient client, CancellationToken cancellationToken) => Task.CompletedTask;
+	/// <returns>
+	/// Whether the broker now shows what <paramref name="client"/> says, or keeps no table to show it in; false where it
+	/// refused, so what it shows is still what it was last told.
+	/// </returns>
+	public virtual Task<bool> IntroduceAsync(RelayClient client, CancellationToken cancellationToken) => Task.FromResult(true);
 
 	/// <inheritdoc/>
 	public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;

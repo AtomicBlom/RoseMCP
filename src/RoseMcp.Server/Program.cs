@@ -33,7 +33,8 @@ internal static class Program
 	/// <para>
 	/// If a tray is already running, this process relays to it rather than starting workers of its
 	/// own, so every session on the machine shares one warm worker per solution while each keeps the
-	/// one thing only a stdio process has: the directory its client started it in.
+	/// one thing only a stdio process has: a client it can see, and so the directory its session
+	/// stands in (<see cref="SessionDirectory"/>).
 	/// </para>
 	/// <para>
 	/// An installed relay never hosts the broker from its own older assemblies. With no tray, or a
@@ -50,16 +51,20 @@ internal static class Program
 		// Asked before anything is built, because the answer decides what to build.
 		var trayListening = !options.NoRelay && await TrayRelay.IsListeningAsync(options, CancellationToken.None);
 
+		// Decided once, while the client still stands where it started this process, and the same whichever
+		// route serves the session.
+		var directory = SessionDirectory.OfClient(Environment.CurrentDirectory);
+
 		foreach (var route in RelayInstall.RoutesFor(options.NoRelay, trayListening, installBroker is not null))
 		{
 			switch (route)
 			{
 				case StdioRoute.Tray:
-					if (await RunRelayAsync(logging => TrayRelay.TryConnectAsync(options, logging, CancellationToken.None)) is { } relayed) return relayed;
+					if (await RunRelayAsync(logging => TrayRelay.TryConnectAsync(options, directory, logging, CancellationToken.None)) is { } relayed) return relayed;
 					break;
 
 				case StdioRoute.ChildBroker:
-					if (await RunRelayAsync(logging => ConnectToChildAsync(options, installBroker!, logging)) is { } child) return child;
+					if (await RunRelayAsync(logging => ConnectToChildAsync(options, installBroker!, directory, logging)) is { } child) return child;
 					break;
 
 				case StdioRoute.Refuse:
@@ -67,15 +72,18 @@ internal static class Program
 					return 1;
 
 				default:
-					return await HostBrokerAsync(options);
+					return await HostBrokerAsync(options, directory);
 			}
 		}
 
 		throw new UnreachableException("Every list of routes ends in one that cannot fall through.");
 	}
 
-	/// <summary>Hosts the broker in this process, for a stdio client that launched it where it stands.</summary>
-	private static async Task<int> HostBrokerAsync(ServerOptions options)
+	/// <summary>
+	/// Hosts the broker in this process, for a stdio client that launched it, measuring each call from where the
+	/// client's session stands at that call, as a relay does (<paramref name="directory"/>).
+	/// </summary>
+	private static async Task<int> HostBrokerAsync(ServerOptions options, SessionDirectory directory)
 	{
 		var builder = Host.CreateApplicationBuilder();
 		ConfigureLogging(builder.Logging);
@@ -85,7 +93,9 @@ internal static class Program
 			{
 				Apply(options, broker);
 
-				// A stdio client launched this process where it stands, so the working directory is the caller's.
+				// The one caller is the stdio client that launched this process, so where its session stands is
+				// the caller's: read at each call, since the session can move after starting this process.
+				broker.CallerDirectory = () => directory.Current;
 				broker.DefaultRootIsTheCaller = true;
 
 				// And that client is the only one this broker will ever have, so a call without a session id is its.
@@ -94,6 +104,8 @@ internal static class Program
 			.WithStdioServerTransport();
 
 		var host = builder.Build();
+
+		directory.Log(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(Program)));
 
 		// Started with the host rather than at the first call, so the record says the broker started when it did.
 		host.Services.GetRequiredService<ActivityRecord>();
@@ -226,15 +238,15 @@ internal static class Program
 	/// start, and the session ends saying so: hosting a broker from the relay's own assemblies would
 	/// answer from an older build and hold the install's files through the next deploy.
 	/// </summary>
-	private static async Task<TrayRelay?> ConnectToChildAsync(ServerOptions options, string broker, ILoggerFactory logging)
+	private static async Task<TrayRelay?> ConnectToChildAsync(
+		ServerOptions options, string broker, SessionDirectory directory, ILoggerFactory logging)
 	{
 		var logger = logging.CreateLogger(typeof(Program));
 		var upstream = new ChildBrokerUpstream(broker, options.ChildBrokerArguments(), Environment.CurrentDirectory, logging);
 
 		try
 		{
-			var relay = await TrayRelay.ConnectAsync(
-				upstream, Environment.CurrentDirectory, logging, TimeSpan.FromSeconds(60), CancellationToken.None);
+			var relay = await TrayRelay.ConnectAsync(upstream, directory, logging, TimeSpan.FromSeconds(60), CancellationToken.None);
 
 			logger.LogInformation("No tray is running; relaying to a broker started from {Broker}.", broker);
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace RoseMcp.Server;
 
@@ -25,6 +26,16 @@ public static class ClientProcess
 	private const uint ProcessQueryLimitedInformation = 0x1000;
 
 	private const int ProcessBasicInformationClass = 0;
+
+	private const uint ProcessQueryInformation = 0x0400;
+
+	private const uint ProcessVmRead = 0x0010;
+
+	/// <summary>Where a 64-bit PEB holds the address of the process's parameters block.</summary>
+	private const int PebProcessParametersOffset = 0x20;
+
+	/// <summary>Where a 64-bit parameters block holds the current directory's path.</summary>
+	private const int ParametersCurrentDirectoryOffset = 0x38;
 
 	/// <summary>The programs a client might start the relay through rather than directly.</summary>
 	private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
@@ -66,6 +77,75 @@ public static class ClientProcess
 
 	/// <summary>Whether a process of this name is a shell a client might start the relay through.</summary>
 	public static bool IsShell(string processName) => Shells.Contains(processName);
+
+	/// <summary>
+	/// The directory <paramref name="processId"/> stands in now: <c>/proc/&lt;id&gt;/cwd</c> on Linux, and on Windows
+	/// the current directory in the process's own parameters block, which is where Windows keeps it. Null where it
+	/// cannot be read -- another user's process, a 32-bit process under WOW64, whose directory is kept in its 32-bit
+	/// block, or a platform with neither.
+	/// </summary>
+	public static string? WorkingDirectoryOf(int processId)
+	{
+		try
+		{
+			var directory = OperatingSystem.IsWindows() ? WindowsWorkingDirectoryOf(processId)
+				: OperatingSystem.IsLinux() ? new DirectoryInfo($"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/cwd").LinkTarget
+				: null;
+
+			return string.IsNullOrEmpty(directory) ? null : Path.TrimEndingDirectorySeparator(directory);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Reads the <c>CurrentDirectory</c> of a 64-bit process's <c>RTL_USER_PROCESS_PARAMETERS</c>, found through its PEB.
+	/// Both offsets are the same in every 64-bit Windows, x64 and ARM64 alike, which is why only a 64-bit reader
+	/// reads, and only a 64-bit target is read.
+	/// </summary>
+	private static string? WindowsWorkingDirectoryOf(int processId)
+	{
+		if (!Environment.Is64BitProcess) return null;
+
+		var handle = OpenProcess(ProcessQueryInformation | ProcessVmRead, inheritHandle: false, processId);
+		if (handle == IntPtr.Zero) return null;
+
+		try
+		{
+			var isWow64 = IsWow64Process(handle, out var wow64) && wow64;
+			if (isWow64) return null;
+
+			var status = NtQueryInformationProcess(
+				handle, ProcessBasicInformationClass, out var information, Marshal.SizeOf<ProcessBasicInformation>(), out _);
+			if (status != 0) return null;
+
+			var pointer = new byte[IntPtr.Size];
+			if (!ReadFully(handle, information.PebBaseAddress + PebProcessParametersOffset, pointer)) return null;
+
+			var parameters = (IntPtr)BitConverter.ToInt64(pointer);
+
+			// A UNICODE_STRING: its length in bytes, its capacity, four bytes of padding, then the buffer's address.
+			var currentDirectory = new byte[16];
+			if (!ReadFully(handle, parameters + ParametersCurrentDirectoryOffset, currentDirectory)) return null;
+
+			var length = BitConverter.ToUInt16(currentDirectory, 0);
+			var buffer = (IntPtr)BitConverter.ToInt64(currentDirectory, 8);
+			if (length == 0 || buffer == IntPtr.Zero) return null;
+
+			var text = new byte[length];
+
+			return ReadFully(handle, buffer, text) ? Encoding.Unicode.GetString(text) : null;
+		}
+		finally
+		{
+			CloseHandle(handle);
+		}
+	}
+
+	private static bool ReadFully(IntPtr process, IntPtr address, byte[] buffer) =>
+		ReadProcessMemory(process, address, buffer, buffer.Length, out var read) && read == buffer.Length;
 
 	/// <summary>The id of the process that started <paramref name="processId"/>, where the platform says.</summary>
 	public static int? ParentOf(int processId)
@@ -176,4 +256,12 @@ public static class ClientProcess
 	[DllImport("kernel32.dll", SetLastError = true)]
 	[return: MarshalAs(UnmanagedType.Bool)]
 	private static extern bool CloseHandle(IntPtr handle);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, nint size, out nint read);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool IsWow64Process(IntPtr process, [MarshalAs(UnmanagedType.Bool)] out bool wow64);
 }

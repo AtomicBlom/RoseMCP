@@ -13,11 +13,13 @@ namespace RoseMcp.Broker;
 /// explicitly named solution and failed calls for tools that want no solution at all.
 /// </para>
 /// <para>
-/// A stdio session cannot be ambiguous about this: its client chose its working directory. So it
-/// sends the directory and the broker draws the conclusion, which is the only arrangement where one
+/// A stdio session cannot be ambiguous about this: its client is standing somewhere, and the relay
+/// in front of it reads where (see <c>SessionDirectory</c> in the server). So it sends the directory
+/// and the broker draws the conclusion, which is the only arrangement where one
 /// ordering decides every call. Relayed and direct sessions then differ by one input rather than by
-/// a code path -- the direct case leaves this unset and <see cref="BrokerOptions.DefaultWorkspaceRoot"/>
-/// is already its own working directory.
+/// a code path: a stdio broker with no relay in front of it sets this itself at each call, from where it
+/// reads its one client standing (<see cref="BrokerOptions.CallerDirectory"/>), and only an http session
+/// with no relay leaves it unset, to be answered by <see cref="BrokerOptions.DefaultWorkspaceRoot"/>.
 /// </para>
 /// <para>
 /// Ambient rather than a parameter, and deliberately: threading it through every tool method is the

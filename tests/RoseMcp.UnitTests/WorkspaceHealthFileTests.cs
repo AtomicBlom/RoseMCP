@@ -57,6 +57,11 @@ public sealed class WorkspaceHealthFileTests
 	/// <summary>
 	/// Another process holding the record is waited for, not written over: the lock file is held exclusively for
 	/// the read, the change and the write, which is what keeps two brokers from each saving what they read first.
+	/// <para>
+	/// The holder lets go from this test's own thread, for the reason <see cref="OnItsOwnThread"/> gives, and the
+	/// change is given <see cref="Patience"/>, so a change that has finished while the lock is still held got past
+	/// the lock or failed, and the assertion says which.
+	/// </para>
 	/// </summary>
 	[Test]
 	public async Task A_change_waits_for_another_writer_to_finish()
@@ -65,18 +70,17 @@ public sealed class WorkspaceHealthFileTests
 		var path = WorkspaceHealthFile.PathFor(home.Path);
 		Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
-		WorkspaceHealthWrite written;
+		Task<WorkspaceHealthWrite> waiting;
 
-		using (var held = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+		using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
 		{
-			var waiting = Task.Run(() => WorkspaceHealthFile.Update(record => record with { Solutions = [Solution("A")] }, home.Path));
+			waiting = OnItsOwnThread(() => WorkspaceHealthFile.Update(record => record with { Solutions = [Solution("A")] }, home.Path, Patience));
 
-			await Task.Delay(300);
-			waiting.IsCompleted.ShouldBeFalse("a change must wait for the process holding the lock");
-
-			held.Close();
-			written = await waiting;
+			Thread.Sleep(300);
+			waiting.IsCompleted.ShouldBeFalse($"a change must wait for the process holding the lock, and this one {Outcome(waiting)}");
 		}
+
+		var written = await waiting;
 
 		written.Succeeded.ShouldBeTrue(written.Failure);
 		WorkspaceHealthFile.Read(home.Path).Solutions.ShouldHaveSingleItem();
@@ -169,6 +173,9 @@ public sealed class WorkspaceHealthFileTests
 	/// <summary>
 	/// A reader holds the record only for the moment a read takes, so a write that meets one waits it out rather
 	/// than losing the change: Windows refuses to replace a file anybody has open, however they share it.
+	/// <para>
+	/// The reader lets go from this test's own thread, for the reason <see cref="OnItsOwnThread"/> gives.
+	/// </para>
 	/// </summary>
 	[Test]
 	public async Task A_write_waits_out_a_reader_rather_than_losing_its_change()
@@ -185,11 +192,13 @@ public sealed class WorkspaceHealthFileTests
 		// A reader holding the file as this one opens it.
 		using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
 		{
-			writing = Task.Run(() => WorkspaceHealthFile.Update(record => record with { Solutions = [.. record.Solutions, Solution("B")] }, home.Path));
-			await Task.Delay(200);
+			writing = OnItsOwnThread(() => WorkspaceHealthFile.Update(record => record with { Solutions = [.. record.Solutions, Solution("B")] }, home.Path, Patience));
+			Thread.Sleep(200);
 		}
 
-		(await writing).Succeeded.ShouldBeTrue();
+		var written = await writing;
+
+		written.Succeeded.ShouldBeTrue(written.Failure);
 		WorkspaceHealthFile.Read(home.Path).Solutions.Count.ShouldBe(2);
 	}
 
@@ -244,6 +253,36 @@ public sealed class WorkspaceHealthFileTests
 			refused.Failure.ShouldNotBeNull().ShouldContain("workspace-health.json.lock", Case.Sensitive);
 		}
 	}
+
+	/// <summary>
+	/// Longer than any test here holds the record, so a change still waiting cannot give up before the holder lets
+	/// go, and one that finished early did so by getting past the holder or failing.
+	/// </summary>
+	private static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
+
+	/// <summary>
+	/// Starts <paramref name="change"/> on a thread of its own, for a test that holds the record and lets go from its
+	/// own thread.
+	/// <para>
+	/// Every change in this process queues on one gate, held by the change waiting for this test's holder, and the
+	/// suite runs many changes at once, each blocking a thread-pool thread on that gate. A holder let go from an
+	/// <c>await</c>'s continuation needs a free pool thread to run, so with the pool starved it waits on the very
+	/// change that is waiting on it, until the change runs out of patience and finishes with the record still held.
+	/// A sleep on the test's own thread needs nothing from the pool, and a change on a thread of its own starts at
+	/// once rather than whenever the pool reaches it.
+	/// </para>
+	/// </summary>
+	private static Task<WorkspaceHealthWrite> OnItsOwnThread(Func<WorkspaceHealthWrite> change) =>
+		Task.Factory.StartNew(change, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+	/// <summary>How a change that has finished ended, for an assertion that has to say which way.</summary>
+	private static string Outcome(Task<WorkspaceHealthWrite> change) => change.Status switch
+	{
+		TaskStatus.RanToCompletion when change.Result.Succeeded => "wrote its change",
+		TaskStatus.RanToCompletion => $"failed: {change.Result.Failure}",
+		TaskStatus.Faulted => $"threw {change.Exception!.InnerException}",
+		_ => $"ended {change.Status}",
+	};
 
 	private static SolutionHealthRecord Solution(string name, DateTime? accepted = null) => new()
 	{

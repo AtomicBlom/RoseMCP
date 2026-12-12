@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using RoseMcp.Contracts;
 using RoseMcp.TestSupport;
 
 namespace RoseMcp.IntegrationTests;
@@ -122,6 +124,60 @@ public sealed class RenameTests
 				TestContext.Current!.Execution.CancellationToken)).OfExactType();
 
 		error.Message.ShouldContain("metadata", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A type named like one an implicit using brings in -- <c>Lock</c>, beside <c>System.Threading.Lock</c> -- makes
+	/// every use of it <c>CS0104</c>, and renaming it is the way out. Those uses bind to nothing, so Roslyn's renamer
+	/// leaves them; left with the old name they bind to the framework's type once the rename lands. They go with
+	/// the rename and are named in the result, while a use of the framework's type, written in full, is not touched.
+	/// </summary>
+	[Test]
+	public async Task Takes_the_uses_an_ambiguity_left_unbound_and_names_them()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		Directory.CreateDirectory(fixture.Path("Members", "Library", "Entities"));
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Entities", "Lock.cs"),
+			"namespace Library.Entities;\r\n\r\npublic sealed class Lock(int strength)\r\n{\r\n\tpublic int Strength { get; } = strength;\r\n}\r\n",
+			cancellation);
+
+		var rulesPath = fixture.Path("Members", "Library", "Rules.cs");
+		await File.WriteAllTextAsync(
+			rulesPath,
+			"using Library.Entities;\r\n\r\nnamespace Library;\r\n\r\npublic static class Rules\r\n{\r\n"
+				+ "\tpublic static Lock Make() => new Lock(3);\r\n\r\n"
+				+ "\tpublic static System.Threading.Lock Guard() => new System.Threading.Lock();\r\n}\r\n",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var request = new RenameRequest
+		{
+			Target = new SymbolTarget { Symbol = "Library.Entities.Lock" },
+			NewName = "DoorLock",
+		};
+
+		var result = await session.MutateAsync(
+			(snapshot, token) => RenameService.RenameAsync(snapshot, request, session.NoteSelfWrite, token),
+			cancellation);
+
+		result.AmbiguousUses.ShouldBe([$"{rulesPath}:7", $"{rulesPath}:7"]);
+		result.Notices.ShouldContain(notice => notice.Contains("CS0104", StringComparison.Ordinal));
+
+		var rules = await File.ReadAllTextAsync(rulesPath, cancellation);
+
+		rules.ShouldContain("public static DoorLock Make() => new DoorLock(3);", Case.Sensitive);
+		rules.ShouldContain("public static System.Threading.Lock Guard() => new System.Threading.Lock();", Case.Sensitive);
+
+		var diagnostics = await new DiagnosticsService(NullLogger<DiagnosticsService>.Instance).AnalyseAsync(
+			await session.ReadAsync(cancellation),
+			new DiagnosticsRequest { Scope = DiagnosticScope.Document, Target = rulesPath },
+			cancellation);
+
+		diagnostics.Diagnostics.ShouldBeEmpty();
 	}
 
 	private static Task<Contracts.RenameResult> RenameAsync(

@@ -20,7 +20,8 @@ namespace RoseMcp.Server;
 /// this is an MCP client of an endpoint that already exists. What it buys is the pair of things
 /// neither transport gives alone -- one warm worker per solution shared by every session, because
 /// the tray owns them all, and a correct answer to "which workspace did you mean", because a stdio
-/// process knows the directory its client started it in and an http broker never can.
+/// process can see where its client's session stands (<see cref="SessionDirectory"/>) and an http
+/// broker never can.
 /// </para>
 /// <para>
 /// That second half is contributed rather than decided here: the directory goes out with every call
@@ -85,7 +86,8 @@ public sealed class TrayRelay : IAsyncDisposable
 
 	private readonly RelayUpstream _upstream;
 	private readonly ILogger _logger;
-	private readonly string _workingDirectory;
+	/// <summary>Where the session stands, which every call is sent from and its relative paths are measured from.</summary>
+	private readonly SessionDirectory _directory;
 
 	/// <summary>
 	/// The name this relay gives the session it serves, minted once for the life of the process and sent on every
@@ -166,7 +168,7 @@ public sealed class TrayRelay : IAsyncDisposable
 		McpClient tray,
 		string? instance,
 		ToolSurface surface,
-		string workingDirectory,
+		SessionDirectory directory,
 		string session,
 		ILoggerFactory loggerFactory)
 	{
@@ -175,14 +177,14 @@ public sealed class TrayRelay : IAsyncDisposable
 		_instance = instance;
 		_surface = surface;
 		_served = surface;
-		_workingDirectory = workingDirectory;
+		_directory = directory;
 		_session = session;
 		_logger = loggerFactory.CreateLogger<TrayRelay>();
 		Instructions = surface.Instructions;
 
 		_introduction = new ClientIntroduction(
 			session,
-			workingDirectory,
+			directory,
 			Environment.GetEnvironmentVariable(ClientIntroduction.LabelVariable),
 			ClientProcess.Find,
 			_logger);
@@ -210,6 +212,7 @@ public sealed class TrayRelay : IAsyncDisposable
 	/// </summary>
 	public static async Task<TrayRelay?> TryConnectAsync(
 		ServerOptions options,
+		SessionDirectory directory,
 		ILoggerFactory loggerFactory,
 		CancellationToken cancellationToken)
 	{
@@ -226,7 +229,7 @@ public sealed class TrayRelay : IAsyncDisposable
 
 		try
 		{
-			var relay = await ConnectAsync(upstream, Environment.CurrentDirectory, loggerFactory, StartupWindow, cancellationToken);
+			var relay = await ConnectAsync(upstream, directory, loggerFactory, StartupWindow, cancellationToken);
 
 			logger.LogInformation(
 				"Relaying to the tray at {Endpoint} as relay {Relay}; its workers are shared.", endpoint, upstream.RelayId);
@@ -249,9 +252,14 @@ public sealed class TrayRelay : IAsyncDisposable
 	/// it. The relay owns the upstream once this returns and disposes it; where this throws, the
 	/// caller still does.
 	/// </summary>
+	/// <param name="upstream">The broker to relay to.</param>
+	/// <param name="directory">Where the session stands, which every call is sent from.</param>
+	/// <param name="loggerFactory">Where the relay logs.</param>
+	/// <param name="within">How long the broker has to answer the connection.</param>
+	/// <param name="cancellationToken">Ends the connecting.</param>
 	public static async Task<TrayRelay> ConnectAsync(
 		RelayUpstream upstream,
-		string workingDirectory,
+		SessionDirectory directory,
 		ILoggerFactory loggerFactory,
 		TimeSpan within,
 		CancellationToken cancellationToken)
@@ -268,9 +276,10 @@ public sealed class TrayRelay : IAsyncDisposable
 			var tools = await ListAsync(tray, session, reading.Token);
 
 			var relay = new TrayRelay(
-				upstream, tray, hello?.Instance, ToolSurface.Of(tools, tray.ServerInstructions), workingDirectory, session, loggerFactory);
+				upstream, tray, hello?.Instance, ToolSurface.Of(tools, tray.ServerInstructions), directory, session, loggerFactory);
 
 			relay._retries.Learn(tools);
+			directory.Log(relay._logger);
 			relay.SayIfAnotherBuild(tray);
 			relay.SayIfAnotherProtocol(hello);
 
@@ -341,8 +350,8 @@ public sealed class TrayRelay : IAsyncDisposable
 			cancellationToken);
 
 	/// <summary>
-	/// Forwards one call, adding the directory this session was started in and the name it serves under, and
-	/// changing nothing else.
+	/// Forwards one call, adding the directory its session stands in at that call and the name it serves under,
+	/// and changing nothing else.
 	/// <para>
 	/// A fact, not a conclusion, and that distinction is the whole of it. This used to resolve the
 	/// working directory to a solution and write the answer into the <c>workspace</c> argument, which
@@ -374,9 +383,13 @@ public sealed class TrayRelay : IAsyncDisposable
 
 		await using var progress = OrderedProgress.For(client, request.ProgressToken);
 
+		// Read once per call, so a retry is sent from where the call was made.
+		var origin = _directory.Current;
+		if (_introduction.Stale(origin)) IntroduceAgain();
+
 		var result = await InvokeAsync(
 			(tray, token) => CancellableToolCall.InvokeAsync(
-				tray, request.Name, arguments, progress, token, _workingDirectory, session: _session),
+				tray, request.Name, arguments, progress, token, origin, session: _session),
 			_retries.MayRetry(request.Name),
 			cancellationToken);
 
@@ -436,6 +449,9 @@ public sealed class TrayRelay : IAsyncDisposable
 			_introductionQueued = false;
 		}
 
+		RelayClient? client = null;
+		var delivered = false;
+
 		try
 		{
 			using var bounded = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -449,13 +465,18 @@ public sealed class TrayRelay : IAsyncDisposable
 				offered = Volatile.Read(ref _surface).Fingerprint;
 			}
 
-			var client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
-			await _upstream.IntroduceAsync(client, bounded.Token);
+			client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
+			delivered = await _upstream.IntroduceAsync(client, bounded.Token);
 		}
 		catch (Exception exception)
 		{
 			_logger.LogDebug(exception, "Could not tell {Upstream} whom this relay serves.", _upstream.Name);
 		}
+
+		if (client is null) return;
+
+		if (delivered) _introduction.Delivered(client);
+		else _introduction.Undelivered(client);
 	}
 
 	/// <summary>
@@ -548,7 +569,7 @@ public sealed class TrayRelay : IAsyncDisposable
 		try
 		{
 			var listing = await CancellableToolCall.InvokeAsync(
-				tray, ToolNames.DebugList, NoArguments, progress: null, cancellationToken, _workingDirectory, session: _session, relayRead: true);
+				tray, ToolNames.DebugList, NoArguments, progress: null, cancellationToken, _directory.Current, session: _session, relayRead: true);
 
 			_debugSessions.Record(reading, DebugSessionMemory.Read(listing));
 		}

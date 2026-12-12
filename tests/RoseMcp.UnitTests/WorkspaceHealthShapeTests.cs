@@ -225,6 +225,25 @@ public sealed class WorkspaceHealthShapeTests
 		reason.Projects.ShouldBe(["Db.Legacy"]);
 	}
 
+	/// <summary>
+	/// Markup whose classes the project declares no code-behind for is not the project's to build -- a test project's
+	/// fixtures for builds of their own, say -- so nothing in it reports errors a stand-in would have prevented, and no
+	/// dialect is missing, beside a project whose code-behind does report them.
+	/// </summary>
+	[Test]
+	public void Markup_with_no_code_behind_in_the_project_raises_no_dialect_reason()
+	{
+		var reasons = XamlHealth(
+		[
+			new XamlProjectReport("Engine.Tests", Xaml(dialect: null, markupFiles: 3, codeBehind: 0)),
+			new XamlProjectReport("Db.Legacy", Xaml(dialect: null, markupFiles: 4)),
+		]).ToArray();
+
+		var reason = reasons.ShouldHaveSingleItem();
+		reason.Kind.ShouldBe(ReasonKinds.XamlNoDialect);
+		reason.Projects.ShouldBe(["Db.Legacy"]);
+	}
+
 	/// <summary>Two reasons of one kind and project are still told apart, since an id is what a caller sends back.</summary>
 	[Test]
 	public void Ids_are_unique_in_one_answer()
@@ -314,7 +333,8 @@ public sealed class WorkspaceHealthShapeTests
 		string? dialect = "WinUI",
 		int markupFiles = 2,
 		IReadOnlyList<string>? unresolved = null,
-		string? compiledBy = null) => new()
+		string? compiledBy = null,
+		int? codeBehind = null) => new()
 		{
 			Dialect = dialect,
 			DialectReason = dialect is null ? "no XAML framework is referenced" : "references Microsoft.WindowsAppSDK",
@@ -324,5 +344,6 @@ public sealed class WorkspaceHealthShapeTests
 			UnresolvedTypes = unresolved ?? [],
 			Skipped = [],
 			CompiledInWorkspaceBy = compiledBy,
+			CodeBehindCount = codeBehind ?? markupFiles,
 		};
 }

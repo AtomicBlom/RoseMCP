@@ -95,13 +95,18 @@ public static partial class WorkspaceStatusReporter
 
 			var xaml = await XamlStubReportReader.ReadAsync(generated, cancellationToken);
 
-			// Markup no dialect was chosen for may still be compiled here, by its framework's own generator, which only
-			// the finished compilation shows. The generators have just run, so this costs no second run.
+			// Markup no dialect was chosen for may still be compiled here, by its framework's own generator, or have no
+			// code-behind here at all, which only the finished compilation shows. The generators have just run, so this
+			// costs no second run.
 			var undialected = xaml is { Dialect: null, UnstubbedClasses.Count: > 0 };
 			if (undialected && await project.GetCompilationAsync(cancellationToken) is { } compilation)
 			{
 				var generatedFiles = generated.Select(document => document.FilePath).OfType<string>().ToArray();
-				xaml = xaml! with { CompiledInWorkspaceBy = XamlCompiledElsewhere.Find(compilation, generatedFiles, xaml.UnstubbedClasses) };
+				xaml = xaml! with
+				{
+					CompiledInWorkspaceBy = XamlCompiledElsewhere.Find(compilation, generatedFiles, xaml.UnstubbedClasses),
+					CodeBehindCount = XamlCompiledElsewhere.Declaring(compilation, xaml.UnstubbedClasses),
+				};
 			}
 
 			if (xaml is not null) xamlReports.Add(new XamlProjectReport(project.Name, xaml));
@@ -161,9 +166,13 @@ public static partial class WorkspaceStatusReporter
 	/// </summary>
 	public static IEnumerable<WorkspaceReason> XamlHealth(IReadOnlyList<XamlProjectReport> reports)
 	{
-		// Markup its framework's own generator compiles in the workspace needs no stand-in, so it leaves no false errors.
+		// Markup its framework's own generator compiles in the workspace needs no stand-in, and markup whose classes have
+		// no code-behind in the project is not the project's to build: neither leaves false errors.
 		var undialected = reports
-			.Where(report => report.Xaml.Dialect is null && report.Xaml.MarkupFileCount > 0 && report.Xaml.CompiledInWorkspaceBy is null)
+			.Where(report => report.Xaml.Dialect is null
+				&& report.Xaml.MarkupFileCount > 0
+				&& report.Xaml.CompiledInWorkspaceBy is null
+				&& report.Xaml.CodeBehindCount > 0)
 			.ToArray();
 
 		if (undialected.Length > 0)

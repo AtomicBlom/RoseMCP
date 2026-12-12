@@ -52,7 +52,9 @@ Read before touching stdio or http transport, `TrayRelay`, progress reporting, c
   of twenty. See [the decision](../decisions/a-call-is-traced-by-an-id-minted-where-it-enters-rose.md).
 - **A stdio session relays to a tray when one is running.** `TrayRelay` forwards both listing and
   calling, declaring no tools of its own, so the surface cannot drift from the tray's. It sends the
-  directory its client started it in as `_meta["rosemcp/originDirectory"]`, and an id it mints for its own
+  directory its session stands in at that call as `_meta["rosemcp/originDirectory"]` -- the client's own,
+  where that speaks for the session, which is not always where the client started the relay (see
+  [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md)) -- and an id it mints for its own
   life as `_meta["rosemcp/session"]`, and changes nothing else. The id is what tells relayed clients apart:
   the http transport serves each request without a session, so without it every relayed client is the same
   caller, and one agent's acknowledgement is every agent's. It scopes acknowledgements, and which session a

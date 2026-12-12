@@ -35,7 +35,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		await relay.ListToolsAsync(cancellationToken);
@@ -65,7 +65,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read"), FakeBroker.ReadOnly("probe_gone")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		await relay.ListToolsAsync(cancellationToken);
@@ -100,7 +100,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		relay.Instructions.ShouldBe(Instructions, "the client is given the broker's instructions as the relay's own");
@@ -133,7 +133,7 @@ public sealed class RelayReconnectTests
 		var tools = FakeBroker.WithDebugging(FakeBroker.ReadOnly("probe_read"));
 		await using var first = new FakeBroker(tools, Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		await Call(relay, ToolNames.DebugAttach, cancellationToken);
 		first.Calls.ShouldContain(ToolNames.DebugList, "the relay reads the open sessions after a call that starts one");
@@ -158,7 +158,7 @@ public sealed class RelayReconnectTests
 		var tools = FakeBroker.WithDebugging(FakeBroker.ReadOnly("probe_read"));
 		await using var broker = new FakeBroker(tools, Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		await Call(relay, ToolNames.DebugAttach, cancellationToken);
@@ -186,7 +186,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 		await Eventually(() => upstream.Watching == first, "the relay watches the first broker", cancellationToken);
 
@@ -221,7 +221,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		upstream.Current = null;
@@ -253,7 +253,7 @@ public sealed class RelayReconnectTests
 		var upstream = new FakeUpstream(broker);
 		upstream.EndNextWatchEarly();
 
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		// Long enough for the ended watch to be noticed, the broker asked, and the watch opened again.
 		await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
@@ -277,7 +277,7 @@ public sealed class RelayReconnectTests
 		var upstream = new FakeUpstream(first);
 		upstream.EndNextWatchEarly();
 
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		// What the old connection meets once the broker has restarted under it: a refusal, not silence.
@@ -316,7 +316,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		var changes = Count(relay);
 
 		// Watching before the broker changes, or the watch's first look reaches the new one and the watch reconnects, not a call.
@@ -359,7 +359,7 @@ public sealed class RelayReconnectTests
 
 		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker, reconnects: false);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		relay.Ended.IsCompleted.ShouldBeFalse();
 
@@ -381,7 +381,7 @@ public sealed class RelayReconnectTests
 
 		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker);
-		var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		upstream.Current = null;
 		await broker.DropConnectionsAsync();
@@ -398,7 +398,7 @@ public sealed class RelayReconnectTests
 
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		await using var second = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('b'))
 		{

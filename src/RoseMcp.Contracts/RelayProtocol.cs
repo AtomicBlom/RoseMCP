@@ -24,7 +24,7 @@ public static class RelayProtocol
 	/// carries the same number, which is what a deploy compares with the installed relay's, and a unit
 	/// test holds the two together.
 	/// </summary>
-	public const int Version = 2;
+	public const int Version = 3;
 
 	/// <summary>
 	/// The folder under an install root the relay is installed in, apart from the files a deploy

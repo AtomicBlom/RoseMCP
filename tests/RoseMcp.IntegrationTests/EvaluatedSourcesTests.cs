@@ -528,6 +528,82 @@ public sealed class EvaluatedSourcesTests
 	}
 
 	/// <summary>
+	/// A metadata condition written in terms of the item's own metadata, <c>%(Extension)</c>, holds for one file and not
+	/// the next, and has no value for the evaluation as a whole. The metadata it guards is left out, the page still
+	/// joins with the rest of what the build gives it, and the project's sources are still judged from its
+	/// evaluation: a <c>Compile Remove</c> in an import still keeps a draft out, which the project's text, reading an
+	/// SDK project as one globbing everything, would not.
+	/// </summary>
+	[Test]
+	public async Task A_condition_on_an_item_s_own_metadata_leaves_the_rest_to_the_evaluation()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		var build = Directory.CreateDirectory(fixture.Path("Members", "build")).FullName;
+
+		await File.WriteAllTextAsync(
+			Path.Combine(build, "Views.targets"),
+			"""
+			<Project>
+			  <ItemGroup>
+			    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemType" />
+			    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="IsPartial" />
+			    <ViewMarkup Include="$(MSBuildProjectDirectory)\**\*.view" Exclude="$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\bin\**" />
+			    <AdditionalFiles Include="@(ViewMarkup)" SourceItemType="ViewMarkup">
+			      <IsPartial Condition="'%(Extension)' == '.partial'">true</IsPartial>
+			    </AdditionalFiles>
+			    <Compile Remove="Drafts\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			  </PropertyGroup>
+			  <Import Project="..\build\Views.targets" />
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var page = fixture.Path("Members", "Library", "Views", "Shell.view");
+		var draft = fixture.Path("Members", "Library", "Drafts", "Sketch.cs");
+		var kept = fixture.Path("Members", "Library", "Kept.cs");
+
+		Directory.CreateDirectory(Path.GetDirectoryName(page)!);
+		Directory.CreateDirectory(Path.GetDirectoryName(draft)!);
+		await File.WriteAllTextAsync(page, "<Shell />", cancellation);
+		await File.WriteAllTextAsync(draft, "public sealed class Sketch\n{\n}\n", cancellation);
+		await File.WriteAllTextAsync(kept, "public sealed class Kept\n{\n}\n", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+		var library = snapshot.Solution.Projects.Single(project => project.Name == "Library");
+		var sources = library.Documents.Select(document => document.FilePath).ToArray();
+
+		sources.ShouldContain(kept, "the project's own glob reaches it");
+		sources.ShouldNotContain(draft, "the import's Compile Remove takes it out, which only the evaluation knows");
+		library.AdditionalDocuments.Select(document => document.FilePath)
+			.ShouldContain(page, "the item reference takes it in whatever its metadata's conditions");
+
+		var shown = library.AnalyzerOptions.AnalyzerConfigOptionsProvider
+			.GetOptions(library.AnalyzerOptions.AdditionalFiles.Single(file => file.Path == page));
+
+		shown.TryGetValue("build_metadata.AdditionalFiles.SourceItemType", out var itemType).ShouldBeTrue();
+		itemType.ShouldBe("ViewMarkup");
+		shown.TryGetValue("build_metadata.AdditionalFiles.IsPartial", out _)
+			.ShouldBeFalse("its condition depends on the file, which no glob can say");
+	}
+
+	/// <summary>
 	/// A file a project names outright as an additional file -- <c>NativeMethods.txt</c>, <c>stylecop.json</c>, a
 	/// public API list -- is the project's whether or not it was there when the project loaded, as the build has it.
 	/// One written afterwards joins as an additional document, so the analyzer reading it sees it without a reload.

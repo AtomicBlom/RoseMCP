@@ -46,10 +46,20 @@ Read before adding or changing a read path, a reload trigger, or the file watche
   and the items that take the file in, written into an analyzer config section of its own
   (`AbsorbedMetadata`) that exists only in the snapshot. A generator that serves one item type picks
   its files out of `AdditionalFiles` by `build_metadata.AdditionalFiles.SourceItemType`, and a page
-  without it is another package's input to that generator, so nothing is generated for it. What is
-  not followed is a reference with a transform or a separator, a value written in terms of a file's
-  own metadata (`%(Filename)`), and a `Remove` of `AdditionalFiles` itself after a reference: those
-  answer only at the next load. A file on disk at load is settled where its project's design-time
+  without it is another package's input to that generator, so nothing is generated for it. That config
+  sits a level below the build's (`global_level = -1`) and names each file as the build does, escaping
+  what a section name gives a meaning to: a build after the file appeared writes a section of its own
+  for it, and two global configs at one level setting one key in one section leave it unset, so the
+  generator would drop the page while the build stays green.
+  <br>
+  What is not followed is a reference with a transform or a separator, a value or a condition written
+  in terms of a file's own metadata (`%(Filename)`), whose metadata is left out while the item is still
+  followed, and a `Remove` of `AdditionalFiles` or of `Compile` after a reference: those answer only at
+  the next load. A project the loader gave no XAML stubs, because it had no markup when it loaded,
+  does not take a page written since for stubs; the stub generator is attached at load. A project's
+  additional files are read under a catch of their own, so one whose items cannot be followed has no
+  additional files to take in until it loads again, and its sources are still judged from its
+  evaluation. A file on disk at load is settled where its project's design-time
   build has judged it, which a project the build left empty has not, so that project judges its files
   on their merits as it does its source. One found since that nothing takes is settled once, so a read
   does not match every readme and image against every project's globs again, and a settled file the

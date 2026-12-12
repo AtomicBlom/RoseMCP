@@ -84,16 +84,15 @@ public sealed class XamlItemReaderTests
 	}
 
 	/// <summary>
-	/// A folder that cannot be read -- one a build deleted mid-walk, here a link to a folder that is gone -- costs only
-	/// its own markup. The read path asks this on every read that finds a page, and an exception escaping it fails that
-	/// read.
+	/// A folder that cannot be read -- one a build deleted mid-walk, or one the user may not open -- costs only its own
+	/// markup. The read path asks this on every read that finds a page, and an exception escaping it fails that read.
 	/// </summary>
 	[Test]
 	public void Passes_over_a_folder_it_cannot_read()
 	{
 		using var project = new StagedProject("<Project Sdk=\"Microsoft.NET.Sdk\" />");
 		project.Write("Views/MainView.xaml");
-		project.LinkToNothing("Views/Gone");
+		project.Unreadable("Views/Gone");
 		project.Write("Zones/ZoneView.xaml");
 
 		project.Read().ShouldBe(["Views/MainView.xaml", "Zones/ZoneView.xaml"]);
@@ -103,6 +102,7 @@ public sealed class XamlItemReaderTests
 	private sealed class StagedProject : IDisposable
 	{
 		private readonly string _root = Directory.CreateTempSubdirectory("rosemcp-xaml-items-").FullName;
+		private readonly List<string> _locked = [];
 
 		public StagedProject(string projectFile) => File.WriteAllText(ProjectPath, projectFile);
 
@@ -115,12 +115,27 @@ public sealed class XamlItemReaderTests
 			File.WriteAllText(path, "<UserControl />");
 		}
 
-		/// <summary>A directory link whose target is deleted, so the folder is listed and cannot be opened.</summary>
-		public void LinkToNothing(string relativePath)
+		/// <summary>
+		/// A folder that is listed and cannot be opened. On Windows that is a directory link whose target is deleted;
+		/// elsewhere a dangling link is not listed as a folder at all, so it is a folder with no permissions, which
+		/// only a user that ignores them can open -- and for that user the folder is empty, so the walk still finds
+		/// only what the test expects.
+		/// </summary>
+		public void Unreadable(string relativePath)
 		{
-			var target = Directory.CreateDirectory(Path.Combine(_root, "Target")).FullName;
-			Directory.CreateSymbolicLink(Path.Combine(_root, relativePath), target);
-			Directory.Delete(target);
+			var path = Path.Combine(_root, relativePath);
+
+			if (OperatingSystem.IsWindows())
+			{
+				var target = Directory.CreateDirectory(Path.Combine(_root, "Target")).FullName;
+				Directory.CreateSymbolicLink(path, target);
+				Directory.Delete(target);
+				return;
+			}
+
+			Directory.CreateDirectory(path);
+			File.SetUnixFileMode(path, UnixFileMode.None);
+			_locked.Add(path);
 		}
 
 		public string[] Read() =>
@@ -130,6 +145,14 @@ public sealed class XamlItemReaderTests
 				.Order(StringComparer.Ordinal),
 		];
 
-		public void Dispose() => Directory.Delete(_root, recursive: true);
+		public void Dispose()
+		{
+			if (!OperatingSystem.IsWindows())
+			{
+				foreach (var path in _locked) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+			}
+
+			Directory.Delete(_root, recursive: true);
+		}
 	}
 }

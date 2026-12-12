@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace RoseMcp.Worker;
@@ -13,11 +14,21 @@ namespace RoseMcp.Worker;
 /// before the file existed, so the file's section goes in a config of the project's own that exists only in the
 /// snapshot: the next load's design-time build writes the section into its own, and this one is gone with the snapshot.
 /// </para>
+/// <para>
+/// It sits a level below the build's, <c>global_level = -1</c>, because the build can write a section for the same
+/// file while this one stands -- a <c>dotnet build</c>, or the IDE's own design-time build, after the page appeared --
+/// and the sweep reads that config again. Two global configs at one level that set one key in one section leave it
+/// unset, whatever the values, so the generator would lose the page it had. A level below, the build's value wins
+/// wherever it has one, and this one's stands where it has none.
+/// </para>
 /// </summary>
 public static class AbsorbedMetadata
 {
 	/// <summary>The config's file name, in the project's <c>obj</c> folder, which no walk for new files enters.</summary>
 	public const string FileName = "RoseMcp.Absorbed.globalconfig";
+
+	/// <summary>The characters the build escapes in a section name, each of which means something in one.</summary>
+	private static readonly SearchValues<char> SectionSyntax = SearchValues.Create("!#*,;?[]{}");
 
 	/// <summary>MSBuild paths ignore case on Windows and nowhere else.</summary>
 	private static readonly StringComparison PathComparison =
@@ -50,7 +61,7 @@ public static class AbsorbedMetadata
 				.Select(pair => $"{pair.Key} = {pair.Value}"),
 		]));
 
-		var text = new StringBuilder("is_global = true\n");
+		var text = new StringBuilder("is_global = true\nglobal_level = -1\n");
 
 		foreach (var (name, lines) in sections)
 		{
@@ -63,10 +74,28 @@ public static class AbsorbedMetadata
 	}
 
 	/// <summary>
-	/// The header of <paramref name="path"/>'s section, named as a global config names a file: by its full path, with
-	/// forward slashes, which is how Roslyn normalizes the path it matches the name against.
+	/// The header of <paramref name="path"/>'s section, named as the build names it: by its full path, with forward
+	/// slashes on Windows, which is how Roslyn normalizes the path it matches the name against, and with every
+	/// character a section name gives a meaning to escaped. Unescaped, a <c>,</c> or a brace makes the name a pattern
+	/// that no longer names the file, and a <c>#</c> or a <c>;</c> starts a comment, so the header does not parse and
+	/// the file's keys land in the section before it.
 	/// </summary>
-	private static string SectionFor(string path) => $"[{Path.GetFullPath(path).Replace('\\', '/')}]";
+	private static string SectionFor(string path)
+	{
+		var full = Path.GetFullPath(path);
+		if (OperatingSystem.IsWindows()) full = full.Replace('\\', '/');
+
+		var header = new StringBuilder("[");
+
+		foreach (var character in full)
+		{
+			if (SectionSyntax.Contains(character)) header.Append('\\');
+
+			header.Append(character);
+		}
+
+		return header.Append(']').ToString();
+	}
 
 	/// <summary>Each section of a config this class wrote, in order: its header and its lines.</summary>
 	private static IEnumerable<(string Header, List<string> Lines)> Sections(string? config)

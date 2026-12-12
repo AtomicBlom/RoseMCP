@@ -223,7 +223,7 @@ public sealed class EvaluationInputs
 		EvaluatedItems own;
 		try
 		{
-			own = ItemsOf(project);
+			own = ItemsOf(project, logger);
 		}
 		catch (Exception exception) when (exception is not OperationCanceledException)
 		{
@@ -255,7 +255,7 @@ public sealed class EvaluationInputs
 			try
 			{
 				var inner = Load(collection, context, project.FullPath, properties);
-				frameworks[framework] = ItemsOf(inner);
+				frameworks[framework] = ItemsOf(inner, logger);
 				collection.UnloadProject(inner);
 			}
 			catch (Exception exception) when (exception is not OperationCanceledException)
@@ -300,17 +300,38 @@ public sealed class EvaluationInputs
 	/// What one evaluation hands the compiler as sources and as additional texts. The items that take in another
 	/// type's are found once for both, and a condition is evaluated against one instance of the evaluation, made only
 	/// if one is needed.
+	/// <para>
+	/// The additional files are read under a catch of their own. Reading them follows more references and settles
+	/// metadata, and a failure there leaves a project with no additional files to take in until it loads again; sent
+	/// back to its text instead, it would also lose the evaluation's answer about its sources, which the text gets
+	/// wrong for a project importing its SDK or removing files in an import.
+	/// </para>
 	/// </summary>
-	private static EvaluatedItems ItemsOf(Project project)
+	private static EvaluatedItems ItemsOf(Project project, ILogger logger)
 	{
 		var references = Referencing(project);
 
 		ProjectInstance? instance = null;
 		bool Holds(string condition) => (instance ??= project.CreateProjectInstance()).EvaluateCondition(condition);
 
-		return new EvaluatedItems(
-			GlobsOf(project, "Compile", references, Holds),
-			GlobsOf(project, "AdditionalFiles", references, Holds));
+		var compile = GlobsOf(project, "Compile", references, Holds);
+
+		ItemGlobs additional;
+		try
+		{
+			additional = GlobsOf(project, "AdditionalFiles", references, Holds);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			logger.LogWarning(
+				exception,
+				"Could not read the additional files of {Project}; one appearing there joins it at the next load.",
+				project.FullPath);
+
+			additional = ItemGlobs.Listing;
+		}
+
+		return new EvaluatedItems(compile, additional);
 	}
 
 	/// <summary>
@@ -371,12 +392,22 @@ public sealed class EvaluationInputs
 		return taken;
 	}
 
-	/// <summary>Whether every condition on <paramref name="element"/> and on what it sits in holds.</summary>
+	/// <summary>
+	/// Whether every condition on <paramref name="element"/> and on what it sits in holds. One on an item's own metadata
+	/// does not (<see cref="PerFile"/>).
+	/// </summary>
 	private static bool AllHold(ProjectElement element, Func<string, bool> holds) =>
 		element.AllParents.Prepend(element)
 			.Select(scope => scope.Condition)
 			.Where(condition => !string.IsNullOrWhiteSpace(condition))
-			.All(holds);
+			.All(condition => !PerFile(condition) && holds(condition));
+
+	/// <summary>
+	/// Whether <paramref name="text"/> names an item's own metadata, <c>%(Extension)</c>, which has a value file by file
+	/// and none for the evaluation as a whole. Evaluated against the evaluation, a condition naming it throws, and what
+	/// it decides differs from one file to the next, which no glob can say.
+	/// </summary>
+	private static bool PerFile(string text) => text.Contains("%(", StringComparison.Ordinal);
 
 	/// <summary>
 	/// One evaluation's items of <paramref name="itemType"/>: the globs of its items, each less its excludes and the
@@ -496,7 +527,7 @@ public sealed class EvaluationInputs
 	/// declares, what <paramref name="declared"/> itself sets, then what each item taking that type in sets on the way,
 	/// the one declaring <paramref name="itemType"/> last -- which is the order MSBuild copies metadata through an item
 	/// reference in. A value written in terms of an item's own metadata, <c>%(Filename)</c>, depends on the file and is
-	/// left out, as is one under a condition that does not hold.
+	/// left out, as is one under a condition that does not hold or one that names such metadata (<see cref="PerFile"/>).
 	/// </para>
 	/// </summary>
 	private static IReadOnlyDictionary<string, string> MetadataOf(
@@ -528,10 +559,16 @@ public sealed class EvaluationInputs
 				var isVisible = visible.Contains(metadata.Name, StringComparer.OrdinalIgnoreCase);
 				if (!isVisible) continue;
 
+				if (PerFile(metadata.Condition))
+				{
+					values[metadata.Name] = null;
+					continue;
+				}
+
 				var applies = string.IsNullOrWhiteSpace(metadata.Condition) || holds(metadata.Condition);
 				if (!applies) continue;
 
-				var perFile = metadata.Value.Contains("%(", StringComparison.Ordinal) || metadata.Value.Contains("@(", StringComparison.Ordinal);
+				var perFile = PerFile(metadata.Value) || metadata.Value.Contains("@(", StringComparison.Ordinal);
 				values[metadata.Name] = perFile ? null : project.ExpandString(metadata.Value);
 			}
 		}

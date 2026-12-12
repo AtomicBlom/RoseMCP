@@ -1,5 +1,6 @@
 using RoseMcp.Broker;
 using RoseMcp.Server;
+using RoseMcp.TestSupport;
 
 namespace RoseMcp.UnitTests;
 
@@ -66,7 +67,7 @@ public sealed class ClientFactsTests
 		GitBranch.RepositoryOf(Path.Combine(main, "src")).ShouldBe(repository, "found from any folder inside the checkout");
 		GitBranch.RepositoryOf(worktree).ShouldBe(repository);
 		GitBranch.RepositoryOf(Path.GetDirectoryName(other)).ShouldBe(other);
-		GitBranch.RepositoryOf(Path.Combine(Path.GetTempPath(), "rose-no-such-folder", Guid.NewGuid().ToString("N"))).ShouldBeNull();
+		GitBranch.RepositoryOf(NowhereDirectory.Path()).ShouldBeNull();
 		GitBranch.RepositoryOf(null).ShouldBeNull();
 
 		GitBranch.CheckoutOf(Path.Combine(main, "src")).ShouldBe(main, "each checkout is its own, though they share a repository");
@@ -77,7 +78,7 @@ public sealed class ClientFactsTests
 	[Test]
 	public void A_folder_outside_any_checkout_has_no_branch()
 	{
-		GitBranch.Of(Path.Combine(Path.GetTempPath(), "rose-no-such-folder", Guid.NewGuid().ToString("N"))).ShouldBeNull();
+		GitBranch.Of(NowhereDirectory.Path()).ShouldBeNull();
 		GitBranch.Of(null).ShouldBeNull();
 		GitBranch.Of("   ").ShouldBeNull();
 	}

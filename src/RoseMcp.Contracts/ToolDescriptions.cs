@@ -899,8 +899,8 @@ public static class ToolDescriptions
 		damage is found at the next build. Three payloads, exactly one per call. code is the whole body:
 		statements, a block, or => expression;. find and replace change part of it, matched on the
 		tokens inside this one member, so indentation cannot cause a miss; nothing, more than one match,
-		or a comment in find is refused -- includeTrivia matches the text instead, which reaches a //
-		comment or the words inside a string. position (start or end) with code inserts, end meaning
+		or a comment in find or one the edit would drop is refused -- includeTrivia matches the text,
+		reaching // comments and strings. position (start or end) with code inserts, end meaning
 		before a closing return or throw. A field or property initialiser counts as a body, which is
 		what reaches a string constant. What is written is always a whole body: parsed, refused if it
 		does not parse, formatted, then compiled.

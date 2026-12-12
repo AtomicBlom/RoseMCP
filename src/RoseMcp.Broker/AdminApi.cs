@@ -123,6 +123,11 @@ public static class AdminApi
 
 		if (context.Request.ContentLength > MaxIntroduction)
 		{
+			// Refused unread, so the connection goes with the answer and the answer says so. The body is still on
+			// the wire and more than the limit above lets the server drain, so the server drops the connection
+			// once it has answered; a client told nothing would keep it for its next request and have that one
+			// reset instead.
+			context.Response.Headers.Connection = "close";
 			await RefuseAsync(context, StatusCodes.Status413PayloadTooLarge, $"A relay's introduction is at most {MaxIntroduction} bytes.");
 			return;
 		}

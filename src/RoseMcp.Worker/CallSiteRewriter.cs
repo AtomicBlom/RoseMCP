@@ -59,6 +59,11 @@ public static class CallSiteRewriter
 		// Where each emitted argument stood in the list as written, or -1 for one that is new. An
 		// argument still in its own position keeps the whitespace in front of it untouched.
 		var origins = new List<int>();
+
+		// The position each emitted argument's parameter takes, and the name it is passed by when it is named,
+		// for putting named arguments back in the order they were written.
+		var slots = new List<int>();
+		var names = new List<string>();
 		var allPositionalSoFar = true;
 
 		foreach (var parameter in plan.Parameters.Skip(binding.Skip))
@@ -101,11 +106,15 @@ public static class CallSiteRewriter
 				var named = !positional || argument.NameColon is not null;
 
 				origins.Add(arguments.Arguments.IndexOf(argument));
+				slots.Add(slot);
+				names.Add(NameFor(parameter, binding));
 				emitted.Add(named ? Named(NameFor(parameter, binding), argument) : argument);
 			}
 
 			if (!positional) allPositionalSoFar = false;
 		}
+
+		KeepWrittenOrder(emitted, origins, slots, names);
 
 		if (LosesDirective(arguments, origins))
 		{
@@ -133,6 +142,97 @@ public static class CallSiteRewriter
 		}
 
 		return arguments.WithArguments(SyntaxFactory.SeparatedList(laidOut, separators));
+	}
+
+	/// <summary>
+	/// Puts the named arguments back in the order the caller wrote them, in the places named arguments hold.
+	/// <para>
+	/// The list is built in parameter order, so without this <c>clearDepth: clearDepth, noClear: noClear</c> against
+	/// parameters declared the other way round comes out swapped, at a call site the change has no reason to touch.
+	/// That is an edit nobody asked for, and more than one: C# evaluates arguments in the order they are written, so it also
+	/// reorders their side effects. Arguments the caller wrote keep their order among themselves, and a named one
+	/// this change adds goes after them.
+	/// </para>
+	/// <para>
+	/// Kept only where C# accepts it: a positional argument after a named one needs every named one before it in its
+	/// own position. Where an argument this change adds is what would stand positionally after them, it is named
+	/// instead, since writing it is an edit to the site anyway; otherwise the parameter order stands.
+	/// </para>
+	/// </summary>
+	/// <param name="emitted">The arguments in parameter order, reordered in place.</param>
+	/// <param name="origins">Where each stood as written, or -1 for one that is new; reordered with them.</param>
+	/// <param name="slots">The position each one's parameter takes; reordered with them.</param>
+	/// <param name="names">The name each one is passed by when it is named; reordered with them.</param>
+	private static void KeepWrittenOrder(List<ArgumentSyntax> emitted, List<int> origins, List<int> slots, List<string> names)
+	{
+		var order = WrittenOrder(emitted, origins, slots);
+
+		if (order is null)
+		{
+			var firstNamed = emitted.FindIndex(argument => argument.NameColon is not null);
+			var withAddedNamed = emitted
+				.Select((argument, index) => index > firstNamed && origins[index] < 0 && argument.NameColon is null
+					? Named(names[index], argument)
+					: argument)
+				.ToList();
+
+			order = WrittenOrder(withAddedNamed, origins, slots);
+			if (order is null) return;
+
+			emitted.Clear();
+			emitted.AddRange(withAddedNamed);
+		}
+
+		Permute(emitted, order);
+		Permute(origins, order);
+		Permute(slots, order);
+		Permute(names, order);
+	}
+
+	/// <summary>
+	/// For each position, which of <paramref name="arguments"/> goes there to put the named ones in written order, or
+	/// null where that order is one C# does not take.
+	/// </summary>
+	private static int[]? WrittenOrder(IReadOnlyList<ArgumentSyntax> arguments, IReadOnlyList<int> origins, IReadOnlyList<int> slots)
+	{
+		var places = Enumerable.Range(0, arguments.Count).Where(index => arguments[index].NameColon is not null).ToArray();
+
+		// Stable, so arguments this change adds keep their own order after the ones the caller wrote.
+		var written = places.OrderBy(index => origins[index] < 0 ? int.MaxValue : origins[index]).ToArray();
+
+		var order = Enumerable.Range(0, arguments.Count).ToArray();
+		for (var index = 0; index < places.Length; index++) order[places[index]] = written[index];
+
+		var accepted = Accepted([.. order.Select(index => arguments[index])], [.. order.Select(index => slots[index])]);
+
+		return accepted ? order : null;
+	}
+
+	/// <summary>Reorders <paramref name="items"/> so position <c>i</c> holds what was at <c>order[i]</c>.</summary>
+	private static void Permute<T>(List<T> items, int[] order)
+	{
+		var original = items.ToArray();
+		for (var index = 0; index < order.Length; index++) items[index] = original[order[index]];
+	}
+
+	/// <summary>
+	/// Whether C# takes these arguments in this order: a positional argument after a named one only while every named
+	/// one before it is in its own position.
+	/// </summary>
+	private static bool Accepted(IReadOnlyList<ArgumentSyntax> arguments, IReadOnlyList<int> slots)
+	{
+		for (var later = 0; later < arguments.Count; later++)
+		{
+			if (arguments[later].NameColon is not null) continue;
+
+			for (var earlier = 0; earlier < later; earlier++)
+			{
+				var namedOutOfPlace = arguments[earlier].NameColon is not null && slots[earlier] != earlier;
+				if (namedOutOfPlace) return false;
+			}
+		}
+
+		return true;
 	}
 
 	/// <summary>

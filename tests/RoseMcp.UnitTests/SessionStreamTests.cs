@@ -209,6 +209,7 @@ public sealed class SessionStreamTests
 		var stream = new SessionStream("s1");
 		var reads = 0;
 		var failures = 0;
+		var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
 		var tail = stream.Tail(
 			(_, _, _) =>
@@ -217,10 +218,19 @@ public sealed class SessionStreamTests
 				throw new OperatorException(OperatorFailure.Unreachable, "gone", null);
 			},
 			_ => { },
-			_ => Interlocked.Increment(ref failures),
+			_ =>
+			{
+				Interlocked.Increment(ref failures);
+				failed.TrySetResult();
+			},
 			retryAfter: TimeSpan.FromSeconds(3));
 
 		tail.Start();
+
+		// The first read is queued to the thread pool, which a loaded machine reaches late, so the read is waited for
+		// rather than assumed to have happened inside a fixed pause. Then a tail that did not pause would read again at
+		// once, many times over inside the window below, which is well short of the three seconds it should wait.
+		await failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
 		await Task.Delay(TimeSpan.FromMilliseconds(100));
 		tail.Stop();
 

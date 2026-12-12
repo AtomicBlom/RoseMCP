@@ -171,8 +171,9 @@ Read before adding a tool, adding a field to a result, or changing an error path
   that says so, never a refusal -- and one that will never bind, because the loaded module cannot
   carry it, says that instead, with why, since a caller told to wait waits for nothing. See [the decision](../decisions/a-plural-intent-is-one-call.md).
 - **A fact about the load travels with the load.** Status re-describes the live snapshot on every call,
-  so anything learned once per load -- the restore, the load diagnostics, the projects the worker's own
-  MSBuild could not evaluate -- reaches a later status only through `LoadOutcome`, which a reload
+  so anything learned once per load -- the restore and where it wrote each project's output, the load
+  diagnostics, the projects the worker's own MSBuild could not evaluate -- reaches a later status only
+  through `LoadOutcome`, which a reload
   replaces. Passed to the load's report and not to `LoadOutcome`, it is said once and then the workspace
   reads `Loaded` again with nothing changed.
 - **A project naming an SDK that the worker cannot evaluate degrades; a legacy one is a notice.** The
@@ -240,7 +241,7 @@ Read before adding a tool, adding a field to a result, or changing an error path
   not resolve are named with their count, in neither `introducedDiagnostics` nor
   `preexistingErrorCount`, because a type from a package that never restored is evidence about the
   restore and not the edit. Asked of the errors before the edit, not after: a project with no packages,
-  or whose restore output is somewhere the probe does not look, compiles clean, and the first name an
+  or whose only package is an analyzer that failed to restore, compiles clean, and the first name an
   edit leaves unresolved there would make it restore's, and a name the edit misspelled, which no
   import answers, would leave the answer as the restore's. Of the new unresolved names, only those no
   import would answer are set aside (`MissingImports.ImportWouldAnswerAsync`): one unresolved name
@@ -274,6 +275,21 @@ Read before adding a tool, adding a field to a result, or changing an error path
   budget. The budget must not pick the culprit, so the projects the errors name go first, the first
   project tried has a restore's whole timeout, a restore the budget stops is not reached rather than
   failed, and a restore that leaves any project unreached is no success.
+- **Restore output is looked for where restore writes it.** One probe (`RestoreRunner.HasNoRestoreOutput`)
+  decides whether a load restores, which projects `restore.unrestored` names, and whether a project's
+  unresolved names are restore's. Restore writes into `MSBuildProjectExtensionsPath`, which is the
+  project's `obj/` only by default: `UseArtifactsOutput` moves it to `artifacts/obj/<project>/`, and a
+  `BaseIntermediateOutputPath` outside the project folder moves it anywhere. Looked for in `obj/` alone,
+  such a project reads as unrestored after a restore that worked, so the workspace degrades, every load
+  restores again, and a name that does not resolve there for a reason of its own reads as restore's
+  and is set aside from what a write reports. So a
+  project with no assets file in its own `obj/`, or one level below it, is evaluated for
+  `ProjectAssetsFile` under the load's properties and the ones a solution build defines, and judged
+  there (`EvaluatedAssetsFiles`). Only such a project, since an evaluation costs what a directory
+  listing does not, and a solution laid out the usual way then evaluates nothing. Once per load: the
+  answer travels on the load into every snapshot, so a later question looks where the load looked. `obj/`
+  is still asked first, so a project that moved its output and kept an old assets file in `obj/` is
+  judged by that one.
 - **A fixer that declines is the same as no fixer.** `rose_list_code_fixes` dropped a diagnostic
   whose providers offered nothing from `fixes` and from `unfixableIds` both, so it disappeared from
   the answer entirely -- which is exactly what the second list exists to prevent. CS0103 is what

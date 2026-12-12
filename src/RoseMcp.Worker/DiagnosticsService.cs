@@ -59,7 +59,7 @@ public sealed class DiagnosticsService(ILogger<DiagnosticsService> logger)
 
 			var diagnostics = await ForProjectAsync(project, request.IncludeAnalyzers, notices, cancellationToken);
 
-			if (request.WithholdUnrestored && Unrestored(project, diagnostics, snapshot.RestoreFailed) is { } errors)
+			if (request.WithholdUnrestored && Unrestored(project, diagnostics, snapshot.RestoreFailed, snapshot.AssetsFiles) is { } errors)
 			{
 				withheld.Add((project.Name, errors));
 				analysed++;
@@ -162,12 +162,12 @@ public sealed class DiagnosticsService(ILogger<DiagnosticsService> logger)
 	/// How many errors a project has, where its errors are restore's (<see cref="AreRestores"/>); null for any
 	/// other project.
 	/// </summary>
-	private static int? Unrestored(Project project, ImmutableArray<Diagnostic> diagnostics, IReadOnlyCollection<string> restoreFailed)
+	private static int? Unrestored(Project project, ImmutableArray<Diagnostic> diagnostics, IReadOnlyCollection<string> restoreFailed, IReadOnlyDictionary<string, string> assetsFiles)
 	{
 		var errors = diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
 		if (errors.Length == 0) return null;
 
-		return AreRestores(project.FilePath, errors.Select(diagnostic => diagnostic.Id), restoreFailed) ? errors.Length : null;
+		return AreRestores(project.FilePath, errors.Select(diagnostic => diagnostic.Id), restoreFailed, assetsFiles) ? errors.Length : null;
 	}
 
 	/// <summary>
@@ -188,15 +188,22 @@ public sealed class DiagnosticsService(ILogger<DiagnosticsService> logger)
 	/// The projects, by full path, whose own restore failed at the load (<see cref="WorkspaceSnapshot.RestoreFailed"/>):
 	/// by path, since a solution can hold two projects of one file name and only one of them failed.
 	/// </param>
-	public static bool AreRestores(string? projectPath, IEnumerable<string> errorIds, IReadOnlyCollection<string> restoreFailed)
+	/// <param name="assetsFiles">
+	/// Where the load found restore writing the assets file of each project with none in its own <c>obj/</c>
+	/// (<see cref="WorkspaceSnapshot.AssetsFiles"/>), so a project restoring under <c>artifacts/</c> has its output found there.
+	/// </param>
+	public static bool AreRestores(
+		string? projectPath,
+		IEnumerable<string> errorIds,
+		IReadOnlyCollection<string> restoreFailed,
+		IReadOnlyDictionary<string, string> assetsFiles)
 	{
 		if (projectPath is null) return false;
 		if (!errorIds.Any(IsUnresolvedName)) return false;
 
-		var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-		var failedItsOwn = restoreFailed.Contains(Path.GetFullPath(projectPath), paths);
+		var failedItsOwn = restoreFailed.Contains(Path.GetFullPath(projectPath), RestoreRunner.PathComparer);
 
-		return failedItsOwn || RestoreRunner.HasNoRestoreOutput(projectPath);
+		return failedItsOwn || RestoreRunner.HasNoRestoreOutput(projectPath, project => assetsFiles.GetValueOrDefault(Path.GetFullPath(project)));
 	}
 
 	/// <summary>

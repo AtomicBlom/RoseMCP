@@ -77,7 +77,7 @@ public sealed class SolutionLoader(
 		progress?.Report(
 			$"Opening {Path.GetFileName(options.SolutionPath)} as {build.Describe()}, {projectPaths.Count} project(s)", 0);
 
-		var restore = await RestoreAsync(options, build, projectPaths, progress, cancellationToken);
+		var (restore, assetsFiles) = await RestoreAsync(options, build, projectPaths, progress, cancellationToken);
 
 		// The design-time build is a build, so it obeys these exactly as a real one would.
 		var workspace = MSBuildWorkspace.Create(
@@ -143,14 +143,19 @@ public sealed class SolutionLoader(
 			inputs.Files.Count(),
 			inputs.Unevaluated.Count);
 
-		return new LoadResult(workspace, solution, report, build, inputs);
+		return new LoadResult(workspace, solution, report, build, inputs, assetsFiles);
 	}
 
 	/// <summary>
 	/// Restores if it is needed, saying so first. Restore is the one part of a load that reaches
 	/// the network, so it is worth naming rather than leaving a bar sitting at nothing.
+	/// <para>
+	/// Answers too where restore writes the assets file of each project that had none in its own <c>obj/</c>
+	/// (<see cref="EvaluatedAssetsFiles"/>), learned while deciding whether restore was needed, so every later
+	/// question about a project's restore output looks where this one did.
+	/// </para>
 	/// </summary>
-	private async Task<RestoreReport> RestoreAsync(
+	private async Task<(RestoreReport Report, IReadOnlyDictionary<string, string> AssetsFiles)> RestoreAsync(
 		WorkerOptions options,
 		BuildProperties build,
 		IReadOnlyList<string> projectPaths,
@@ -159,17 +164,20 @@ public sealed class SolutionLoader(
 	{
 		progress?.Report("Checking restore output", 1);
 
+		using var assetsFiles = new EvaluatedAssetsFiles(options.SolutionPath, build.AsGlobalProperties(), logger);
+
 		var restore = await restoreRunner.EnsureRestoredAsync(
 			options.SolutionPath,
 			projectPaths,
 			options.NoRestore,
 			cancellationToken,
 			progress.Slice(1, RestoreDone),
-			build);
+			build,
+			assetsFiles.Of);
 
 		progress?.Report(restore.Ran ? "Restore finished" : "Restore not needed", RestoreDone);
 
-		return restore;
+		return (restore, assetsFiles.Known);
 	}
 
 	/// <summary>

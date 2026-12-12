@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using Microsoft.CodeAnalysis;
 
 using RoseMcp.Contracts;
@@ -45,6 +47,13 @@ public sealed record LoadOutcome
 	public IReadOnlyList<WorkspaceReason> Reasons { get; init; } = [];
 
 	/// <summary>
+	/// Where restore writes the assets file of each project that had none in its own <c>obj/</c>, keyed by the full path
+	/// of its project file (<see cref="EvaluatedAssetsFiles"/>). Kept so a project whose restore output is somewhere
+	/// else is found there for as long as this load serves, rather than called unrestored once the load is over.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> AssetsFiles { get; init; } = ImmutableDictionary<string, string>.Empty;
+
+	/// <summary>
 	/// Snapshots what the load produced. Copied rather than referenced because the workspace it
 	/// came from is disposed on the next reload, and a status call is not going to be holding the
 	/// lock that would make reading a live collection safe.
@@ -56,5 +65,6 @@ public sealed record LoadOutcome
 		Diagnostics = [.. load.Workspace.Diagnostics],
 		EvaluationFailures = load.Inputs.Failures,
 		Reasons = WorkspaceStatusReporter.ReasonsOf(load.Report),
+		AssetsFiles = load.AssetsFiles,
 	};
 }

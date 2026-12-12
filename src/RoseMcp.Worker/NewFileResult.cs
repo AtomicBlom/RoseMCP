@@ -35,9 +35,8 @@ public sealed record NewFileResult
 
 	/// <summary>A source file inside a project's directory that the project does not compile.</summary>
 	/// <param name="Path">The file.</param>
-	/// <param name="ProjectGlobs">
-	/// Whether the project globs its files, so a glob's exclude or a remove leaves this one out, rather than
-	/// naming each file and not this one.
+	/// <param name="Why">
+	/// Why the build leaves it out, which decides whether naming it in the project file is what puts it in.
 	/// </param>
-	public sealed record Outside(string Path, bool ProjectGlobs);
+	public sealed record Outside(string Path, LeftOut Why);
 }

@@ -202,7 +202,7 @@ public sealed class DiskSynchronizerTests
 		await File.WriteAllTextAsync(tree.ProjectPath, """<Project><Import Project="..\Wrapper.props" /></Project>""", token);
 
 		var synchronizer = new DiskSynchronizer();
-		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, new CompileGlobs(true, _ => true)), token);
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, new CompileGlobs(true, _ => GlobReach.Matched)), token);
 
 		var written = tree.PathTo("App", "Readout.cs");
 		await File.WriteAllTextAsync(written, "class Readout;", token);
@@ -223,13 +223,8 @@ public sealed class DiskSynchronizerTests
 		var token = TestContext.Current!.Execution.CancellationToken;
 		using var tree = LoadedTree.Create(["Program.cs"]);
 
-		var drafts = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Drafts");
 		var synchronizer = new DiskSynchronizer();
-		synchronizer.Reset(
-			tree.Solution,
-			tree.SolutionPath,
-			Evaluated(tree, new CompileGlobs(true, path => !path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase))),
-			token);
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, ExcludingDrafts(tree)), token);
 
 		var written = tree.PathTo("App", "Drafts", "Sketch.cs");
 		Directory.CreateDirectory(Path.GetDirectoryName(written)!);
@@ -238,7 +233,67 @@ public sealed class DiskSynchronizerTests
 		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
 
 		absorbed.Added.ShouldBeEmpty();
-		absorbed.NotInTheBuild.ShouldBe([new NewFileResult.Outside(written, ProjectGlobs: true)]);
+		absorbed.NotInTheBuild.ShouldBe([new NewFileResult.Outside(written, LeftOut.Excluded)]);
+	}
+
+	/// <summary>
+	/// A file in a folder no glob of a globbing project reaches is out because nothing names it, which naming it in
+	/// the project file fixes: not the same advice as for a file an <c>Exclude</c> takes out.
+	/// </summary>
+	[Test]
+	public async Task A_file_no_evaluated_glob_reaches_is_declined_as_unnamed_by_a_globbing_project()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var source = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Source");
+		var globs = new CompileGlobs(
+			true, path => path.StartsWith(source, StringComparison.OrdinalIgnoreCase) ? GlobReach.Matched : GlobReach.Unreached);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, globs), token);
+
+		var written = tree.PathTo("App", "Readout.cs");
+		await File.WriteAllTextAsync(written, "class Readout;", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBeEmpty();
+		absorbed.NotInTheBuild.ShouldBe([new NewFileResult.Outside(written, LeftOut.Unreached)]);
+	}
+
+	/// <summary>
+	/// A source file this worker wrote and left out of the snapshot -- <c>rose_add_file</c> into a folder the build
+	/// excludes, which said so as it wrote -- is not announced again by the next read as a file that has appeared.
+	/// </summary>
+	[Test]
+	public async Task A_file_a_mutation_wrote_and_left_out_is_not_reported_again()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, ExcludingDrafts(tree)), token);
+
+		var written = tree.PathTo("App", "Drafts", "Sketch.cs");
+		Directory.CreateDirectory(Path.GetDirectoryName(written)!);
+		await File.WriteAllTextAsync(written, "class Sketch;", token);
+
+		synchronizer.AcceptSelfWrites([written]);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBeEmpty("the build leaves it out");
+		absorbed.NotInTheBuild.ShouldBeEmpty("the write already said why");
+	}
+
+	/// <summary>Globs taking in everything in the project's folder but <c>Drafts</c>, which a <c>Remove</c> takes out.</summary>
+	private static CompileGlobs ExcludingDrafts(LoadedTree tree)
+	{
+		var drafts = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Drafts");
+
+		return new CompileGlobs(
+			true, path => path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase) ? GlobReach.Excluded : GlobReach.Matched);
 	}
 
 	/// <summary>Every project evaluated, importing nothing, with <paramref name="globs"/> as its Compile items.</summary>

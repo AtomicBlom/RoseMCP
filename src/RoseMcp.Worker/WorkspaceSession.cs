@@ -315,12 +315,17 @@ public sealed class WorkspaceSession : IAsyncDisposable
 		// it is not -- and nothing in an answer that simply omits it would suggest otherwise.
 		foreach (var outside in appeared.NotInTheBuild.Take(5))
 		{
-			notices.Add(outside.ProjectGlobs
-				? $"{Path.GetFileName(outside.Path)} appeared in a project's folder whose Compile items leave it out -- "
-					+ "an Exclude or a Remove matches it -- so it is not in the build and nothing here can see it."
-				: $"{Path.GetFileName(outside.Path)} appeared beside a project that lists the files it compiles "
-					+ "rather than globbing them, so it is not in the build and nothing here can see it. Add it to "
-					+ "the project file.");
+			var name = Path.GetFileName(outside.Path);
+
+			notices.Add(outside.Why switch
+			{
+				LeftOut.Excluded => $"{name} appeared in a project's folder whose Compile items leave it out -- an "
+					+ "Exclude or a Remove matches it -- so it is not in the build and nothing here can see it.",
+				LeftOut.Unreached => $"{name} appeared in a project's folder that none of its Compile globs reaches, "
+					+ "so it is not in the build and nothing here can see it. Add it to the project file.",
+				_ => $"{name} appeared beside a project that lists the files it compiles rather than globbing them, "
+					+ "so it is not in the build and nothing here can see it. Add it to the project file.",
+			});
 		}
 
 		if (sync.Deferred.Count > 0)

@@ -281,7 +281,7 @@ public sealed class DiskSynchronizer
 				if (!_declined.Contains(path))
 				{
 					update.Declined.Add(path);
-					notInTheBuild.Add(new NewFileResult.Outside(path, Globs(owners[0])));
+					notInTheBuild.Add(new NewFileResult.Outside(path, owners.Max(project => Why(project, path))));
 				}
 
 				continue;
@@ -348,19 +348,30 @@ public sealed class DiskSynchronizer
 	/// already holds. Called only where the snapshot was adopted along with the write, since that is
 	/// what makes the two agree.
 	/// </para>
+	/// <para>
+	/// A source file the mutation wrote and left out of the snapshot was left out because its project's build does
+	/// not compile it, and the mutation said so. It counts as reported, so the next read does not find it on disk
+	/// and say it again as a file that has just appeared.
+	/// </para>
 	/// </summary>
 	public void AcceptSelfWrites(IReadOnlyCollection<string> paths)
 	{
 		if (paths.Count == 0) return;
 
 		var written = paths.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var (id, tracked) in _documents.ToArray())
 		{
-			if (!written.Contains(Path.GetFullPath(tracked.Path))) continue;
+			var path = Path.GetFullPath(tracked.Path);
+			covered.Add(path);
+
+			if (!written.Contains(path)) continue;
 
 			_documents[id] = tracked with { Stamp = FileStamp.For(tracked.Path) };
 		}
+
+		foreach (var path in written.Where(path => IsSource(path) && !covered.Contains(path))) _declined.Add(path);
 	}
 
 	/// <summary>
@@ -602,10 +613,10 @@ public sealed class DiskSynchronizer
 		(Sources.For(project) is { } globs ? globs.Matches(path) : TextGlobs(project)) || Lists(project, path);
 
 	/// <summary>
-	/// Whether a project globs its source files at all, which decides why a file it does not compile is left out:
-	/// its evaluation's answer, else its text's.
+	/// Why <paramref name="project"/> leaves out a file it does not compile: its evaluation's answer, else, for a
+	/// project the load could not evaluate, that it names its files -- the only way its text leaves one out.
 	/// </summary>
-	private bool Globs(Project project) => Sources.For(project)?.Globs ?? TextGlobs(project);
+	private LeftOut Why(Project project, string path) => Sources.For(project)?.Why(path) ?? LeftOut.Unnamed;
 
 	private bool TextGlobs(Project project)
 	{

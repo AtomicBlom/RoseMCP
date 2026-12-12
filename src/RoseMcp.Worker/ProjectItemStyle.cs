@@ -100,6 +100,12 @@ public static class ProjectItemStyle
 	/// that answer no to it. A name it cannot read is a name it does not count, so where it is wrong it
 	/// reports as outside the build a file that is in it, which is the cautious way round.
 	/// </para>
+	/// <para>
+	/// A condition is the same: whether one holds is evaluation's to say, so a name under one -- on the item,
+	/// its group, or a <c>Choose</c> -- does not count, and a <c>Remove</c> under one still takes the name back.
+	/// Counted, a name only one framework's condition puts in would place the file in every framework's
+	/// compilation.
+	/// </para>
 	/// </summary>
 	/// <param name="projectFileText">The project file's text.</param>
 	/// <param name="projectDirectory">The directory the project file is in, which its paths are relative to.</param>
@@ -126,7 +132,7 @@ public static class ProjectItemStyle
 
 			var compiles = root.Descendants().Where(element => element.Name.LocalName == "Compile").ToArray();
 
-			return compiles.Any(element => Names(element.Attribute("Include")?.Value))
+			return compiles.Any(element => !Conditional(element) && Names(element.Attribute("Include")?.Value))
 				&& !compiles.Any(element => Names(element.Attribute("Remove")?.Value));
 		}
 		catch (System.Xml.XmlException)
@@ -134,6 +140,15 @@ public static class ProjectItemStyle
 			return false;
 		}
 	}
+
+	/// <summary>
+	/// Whether only a condition puts <paramref name="element"/> in: it, or something it sits in, carries a
+	/// non-empty <c>Condition</c>, or it is inside a <c>Choose</c>, whose <c>Otherwise</c> carries none and is
+	/// conditional all the same.
+	/// </summary>
+	private static bool Conditional(XElement element) =>
+		element.AncestorsAndSelf().Any(scope =>
+			scope.Name.LocalName == "Choose" || !string.IsNullOrWhiteSpace(scope.Attribute("Condition")?.Value));
 
 	/// <summary>
 	/// Whether <paramref name="element"/> is an <c>Import</c> of a file called <c>Sdk.props</c>, the name an MSBuild

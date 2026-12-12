@@ -14,8 +14,9 @@ namespace RoseMcp.Worker;
 /// it out of.
 /// </para>
 /// <para>
-/// Taken from the evaluation the load already makes to read each project's imports, so a read pays nothing for it.
-/// A project that could not be evaluated has no answer here, and the caller falls back to its text.
+/// Taken at load from the evaluation that reads each project's imports, plus one a framework for a project the
+/// design-time build evaluates per framework, so a read pays nothing for it. A project that could not be evaluated
+/// has no answer here, and the caller falls back to its text.
 /// </para>
 /// </summary>
 public sealed class SourceItems
@@ -62,13 +63,57 @@ public sealed record ProjectSources(CompileGlobs Project, IReadOnlyDictionary<st
 /// <param name="Globs">
 /// Whether any <c>Compile</c> item is a glob. False for a project that names each file it compiles.
 /// </param>
-/// <param name="Matches">
-/// Whether a full path is matched by one of them and not excluded from it or removed after it. A file named
-/// literally is not counted here: the project file's text says that, read fresh, since naming a file is the edit a
-/// listing project gets most.
+/// <param name="Reach">
+/// Where a full path stands against them. A file named literally is not counted here: the project file's text says
+/// that, read fresh, since naming a file is the edit a listing project gets most.
 /// </param>
-public sealed record CompileGlobs(bool Globs, Func<string, bool> Matches)
+public sealed record CompileGlobs(bool Globs, Func<string, GlobReach> Reach)
 {
 	/// <summary>An evaluation with no <c>Compile</c> glob: every file it compiles is named.</summary>
-	public static CompileGlobs Listing { get; } = new(false, _ => false);
+	public static CompileGlobs Listing { get; } = new(false, _ => GlobReach.Unreached);
+
+	/// <summary>Whether a glob takes <paramref name="path"/> in and nothing takes it out again.</summary>
+	public bool Matches(string path) => Reach(path) == GlobReach.Matched;
+
+	/// <summary>
+	/// Why <paramref name="path"/> is out of the build, for one these globs do not match: excluded by a glob that
+	/// reaches it, else beyond the reach of every glob, else in a project with no glob at all.
+	/// </summary>
+	public LeftOut Why(string path) =>
+		Reach(path) == GlobReach.Excluded ? LeftOut.Excluded
+			: Globs ? LeftOut.Unreached
+			: LeftOut.Unnamed;
+}
+
+/// <summary>
+/// Why a project's build leaves out a source file in its folder, which decides what the caller is told to do about
+/// it. Ordered by how specific the reason is, so of several compilations of one project file the most specific
+/// answers.
+/// </summary>
+public enum LeftOut
+{
+	/// <summary>The project names each file it compiles, and not this one: naming it puts it in.</summary>
+	Unnamed,
+
+	/// <summary>The project globs, but no glob of its reaches this file: naming it puts it in.</summary>
+	Unreached,
+
+	/// <summary>A glob reaches the file and an <c>Exclude</c> or a <c>Remove</c> takes it out again.</summary>
+	Excluded,
+}
+
+/// <summary>
+/// Where one evaluation's globs leave a path, which is also why a file they leave out is out: a project that globs
+/// reaches no further than the folders its globs name, and one that reaches a file can still exclude it.
+/// </summary>
+public enum GlobReach
+{
+	/// <summary>No glob takes it in.</summary>
+	Unreached,
+
+	/// <summary>A glob takes it in, and an <c>Exclude</c> on that item or a <c>Remove</c> after it takes it out.</summary>
+	Excluded,
+
+	/// <summary>A glob takes it in and nothing takes it out.</summary>
+	Matched,
 }

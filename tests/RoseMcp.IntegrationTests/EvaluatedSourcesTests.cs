@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 using RoseMcp.Contracts;
@@ -9,10 +11,11 @@ namespace RoseMcp.IntegrationTests;
 /// than its text: by <c>rose_add_file</c>, and by the read barrier for a file that appears on disk.
 /// <para>
 /// Each case is one the text gets wrong in a way nothing else in an answer shows. A project importing its SDK
-/// through another file reads as listing its files, so a new file it compiles was left out and every use of it
-/// reported an error the build did not have. A framework that removes a folder reads as compiling it, so a file
-/// there was placed in that framework's compilation and its imports worked out against references it never
-/// builds with.
+/// through another file reads as listing its files, and a new file it compiles, left out, leaves every use of it
+/// reporting an error the build does not have. A framework that removes a folder reads as compiling it, and a file
+/// placed there in that framework's compilation has its imports worked out against references it never builds
+/// with. An item declared in an import is expanded against the project's folder, not the import's, and a glob
+/// matched against the import's reaches a folder the build never looks in.
 /// </para>
 /// </summary>
 public sealed class EvaluatedSourcesTests
@@ -135,6 +138,293 @@ public sealed class EvaluatedSourcesTests
 				["Core(net10.0)", "Core(net9.0)"],
 				ignoreOrder: true,
 				"both frameworks compile a file outside the removed folder, so both get it");
+	}
+
+	/// <summary>
+	/// A <c>Remove</c> in a <c>Directory.Build.targets</c> takes out what the build takes out, whatever path it is
+	/// written with. One naming the project's own folder removes that folder; one naming a folder beside the import
+	/// leaves the project's folder of the same name alone, and a type declared there is in reach of its neighbours.
+	/// Matched through MSBuild's own glob, rooted at the import's folder, the first is missed and the second hits.
+	/// A file the build leaves out is written and left out of the workspace, and said to be out once.
+	/// </summary>
+	[Test]
+	public async Task A_remove_an_import_writes_as_an_absolute_path_takes_out_what_the_build_does()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Directory.Build.targets"),
+			"""
+			<Project>
+			  <ItemGroup>
+			    <Compile Remove="$(MSBuildProjectDirectory)\Generated\**" />
+			    <Compile Remove="$(MSBuildThisFileDirectory)Tools\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var emittedPath = fixture.Path("Members", "Library", "Generated", "Emitted.cs");
+		var emitted = await AddAsync(session, emittedPath, "public sealed class Emitted\n{\n}");
+
+		emitted.InTheBuild.ShouldBeFalse("the import removes the project's Generated folder");
+		emitted.Notices.ShouldContain(notice => notice.Contains("Compile items leave this file out", StringComparison.Ordinal));
+
+		var wrench = await AddAsync(session, fixture.Path("Members", "Library", "Tools", "Wrench.cs"), "public sealed class Wrench\n{\n}");
+
+		wrench.InTheBuild.ShouldBeTrue("the import removes the Tools folder beside itself, not the project's");
+
+		var user = await AddAsync(
+			session,
+			fixture.Path("Members", "Library", "WrenchUser.cs"),
+			"public static class WrenchUser\n{\n    public static Library.Tools.Wrench Make() => new();\n}");
+
+		user.IntroducedDiagnostics.ShouldBeEmpty("a type in a file the build compiles is in reach");
+
+		var appeared = fixture.Path("Members", "Library", "Generated", "Appeared.cs");
+		await File.WriteAllTextAsync(appeared, "namespace Library.Generated;\n\npublic static class Appeared\n{\n}\n", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+
+		snapshot.Solution.GetDocumentIdsWithFilePath(appeared).ShouldBeEmpty("the build leaves it out");
+		snapshot.Solution.GetDocumentIdsWithFilePath(emittedPath).ShouldBeEmpty("a file the build leaves out is out of the workspace too");
+		snapshot.Notices.ShouldContain(notice => notice.Contains("Appeared.cs", StringComparison.Ordinal)
+			&& notice.Contains("Compile items leave it out", StringComparison.Ordinal));
+		snapshot.Notices.ShouldNotContain(
+			notice => notice.Contains("Emitted.cs", StringComparison.Ordinal), "writing it already said it was out");
+	}
+
+	/// <summary>
+	/// A <c>Remove</c> in a <c>Directory.Build.targets</c> written as a relative path is relative to the project
+	/// that imports it, which is where evaluation expands it: it takes out of a project's own <c>**\*.cs</c> what
+	/// the build takes out, not what sits beside the import.
+	/// </summary>
+	[Test]
+	public async Task A_remove_an_import_writes_as_a_relative_path_is_relative_to_the_project()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+			  </PropertyGroup>
+			  <ItemGroup>
+			    <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Directory.Build.targets"),
+			"""<Project><ItemGroup><Compile Remove="Generated\**" /></ItemGroup></Project>""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var emitted = await AddAsync(
+			session, fixture.Path("Members", "Library", "Generated", "Emitted.cs"), "public sealed class Emitted\n{\n}");
+
+		emitted.InTheBuild.ShouldBeFalse("the import's Remove is relative to the project, whose Generated folder it removes");
+		emitted.Notices.ShouldContain(notice => notice.Contains("Compile items leave this file out", StringComparison.Ordinal));
+
+		var kept = await AddAsync(session, fixture.Path("Members", "Library", "Kept.cs"), "public sealed class Kept\n{\n}");
+
+		kept.InTheBuild.ShouldBeTrue("the project's own glob reaches it and nothing removes it");
+	}
+
+	/// <summary>
+	/// Includes and excludes declared in a <c>Directory.Build.props</c>, in a project that otherwise names its files.
+	/// A linked glob written with the import's folder reaches only that folder, not the project's folder of the same
+	/// name, and a file there is out because nothing names it -- which naming it fixes, so it is not said to be
+	/// excluded. A relative include reaches the project's own folder, and an exclude written with the project's
+	/// folder takes out what it names.
+	/// </summary>
+	[Test]
+	public async Task Globs_an_import_declares_reach_what_the_build_reaches()
+	{
+		using var fixture = FixtureSolution.Copy("Members", "Members.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Library", "Library.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFramework>net10.0</TargetFramework>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+			  </PropertyGroup>
+			  <ItemGroup>
+			    <Compile Include="Greeter.cs" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Members", "Directory.Build.props"),
+			"""
+			<Project>
+			  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)..'))" />
+			  <ItemGroup>
+			    <Compile Include="$(MSBuildThisFileDirectory)Shared\**\*.cs" Link="Shared\%(RecursiveDir)%(Filename)%(Extension)" />
+			    <Compile Include="Additions\**\*.cs" Exclude="$(MSBuildProjectDirectory)\Additions\Scratch\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var linked = await AddAsync(
+			session, fixture.Path("Members", "Library", "Shared", "Unlinked.cs"), "public sealed class Unlinked\n{\n}");
+
+		linked.InTheBuild.ShouldBeFalse("the linked glob reaches the Shared folder beside the import, not the project's");
+		linked.Notices.ShouldContain(notice => notice.Contains("Add it to the project file", StringComparison.Ordinal));
+		linked.Notices.ShouldNotContain(notice => notice.Contains("an Exclude or a Remove", StringComparison.Ordinal));
+
+		var added = await AddAsync(
+			session, fixture.Path("Members", "Library", "Additions", "Added.cs"), "public sealed class Added\n{\n}");
+
+		added.InTheBuild.ShouldBeTrue("a relative include in an import reaches the project's own folder");
+
+		var scratch = await AddAsync(
+			session, fixture.Path("Members", "Library", "Additions", "Scratch", "Draft.cs"), "public sealed class Draft\n{\n}");
+
+		scratch.InTheBuild.ShouldBeFalse("the import's exclude names the project's Scratch folder");
+		scratch.Notices.ShouldContain(notice => notice.Contains("an Exclude or a Remove", StringComparison.Ordinal));
+
+		var appeared = fixture.Path("Members", "Library", "Shared", "Appeared.cs");
+		await File.WriteAllTextAsync(appeared, "namespace Library.Shared;\n\npublic static class Appeared\n{\n}\n", cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+
+		snapshot.Solution.GetDocumentIdsWithFilePath(appeared).ShouldBeEmpty("no glob of the project's reaches it");
+		snapshot.Notices.ShouldContain(notice => notice.Contains("Appeared.cs", StringComparison.Ordinal)
+			&& notice.Contains("Add it to the project file", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// A project naming one framework in <c>TargetFrameworks</c> is built with that framework set, so a
+	/// <c>Remove</c> conditioned on it applies -- though the project is loaded as one compilation, which carries no
+	/// framework in its name to ask for that framework's answer by.
+	/// </summary>
+	[Test]
+	public async Task A_single_entry_in_target_frameworks_answers_with_that_frameworks_evaluation()
+	{
+		using var fixture = FixtureSolution.Copy("Hierarchy", "Hierarchy.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Hierarchy", "Core", "Core.csproj"),
+			"""
+			<Project Sdk="Microsoft.NET.Sdk">
+			  <PropertyGroup>
+			    <TargetFrameworks>net10.0</TargetFrameworks>
+			    <Nullable>enable</Nullable>
+			    <ImplicitUsings>enable</ImplicitUsings>
+			  </PropertyGroup>
+			  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+			    <Compile Remove="Nine\**" />
+			  </ItemGroup>
+			</Project>
+			""",
+			cancellation);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var placed = await AddAsync(
+			session, fixture.Path("Hierarchy", "Core", "Nine", "OnlyNine.cs"), "public sealed class OnlyNine\n{\n}");
+
+		placed.InTheBuild.ShouldBeFalse("the one framework the project builds removes the folder");
+		placed.Notices.ShouldContain(notice => notice.Contains("Compile items leave this file out", StringComparison.Ordinal));
+
+		var beside = await AddAsync(session, fixture.Path("Hierarchy", "Core", "Beside.cs"), "public sealed class Beside\n{\n}");
+
+		beside.InTheBuild.ShouldBeTrue(
+			"the framework's evaluation globs the project's folder, which the evaluation without one does not");
+	}
+
+	/// <summary>
+	/// Reading the imports and the <c>Compile</c> items costs one evaluation a project, and one more a framework of a
+	/// project evaluated per framework: the shape of the design-time build, and no more. A project loaded without a
+	/// record of its item elements is evaluated again the first time its globs are asked for.
+	/// </summary>
+	[Test]
+	public async Task Each_project_is_evaluated_once_and_once_more_per_framework()
+	{
+		using var fixture = FixtureSolution.Copy("Hierarchy", "Hierarchy.slnx");
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		MSBuildRegistration.Ensure(fixture.SolutionPath);
+
+		string[] projects =
+		[
+			fixture.Path("Hierarchy", "App", "App.csproj"),
+			fixture.Path("Hierarchy", "App.Tests", "App.Tests.csproj"),
+			fixture.Path("Hierarchy", "Core", "Core.csproj"),
+		];
+
+		var (failures, evaluations) = await Task.Run(() => Evaluate(projects, cancellation), cancellation);
+
+		failures.ShouldBeEmpty();
+		evaluations.ShouldBe(5, "App and App.Tests once each, and Core once and once for each of its two frameworks");
+	}
+
+	/// <summary>
+	/// Evaluates <paramref name="projects"/>, counting the evaluations MSBuild starts. Kept out of the test so that
+	/// nothing naming an MSBuild type is compiled before the test has registered MSBuild, which is what resolves it.
+	/// </summary>
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static (IReadOnlyList<ProjectEvaluationFailure> Failures, int Evaluations) Evaluate(
+		string[] projects,
+		CancellationToken cancellation)
+	{
+		var evaluations = new EvaluationCount();
+
+		var inputs = EvaluationInputs.Evaluate(
+			projects, new Dictionary<string, string>(), NullLogger.Instance, cancellation, [evaluations]);
+
+		return (inputs.Failures, evaluations.Count);
+	}
+
+	/// <summary>Counts the evaluations MSBuild starts, as it reports each one beginning.</summary>
+	private sealed class EvaluationCount : Microsoft.Build.Framework.ILogger
+	{
+		private int _count;
+
+		/// <summary>How many evaluations have started.</summary>
+		public int Count => Volatile.Read(ref _count);
+
+		/// <inheritdoc/>
+		public Microsoft.Build.Framework.LoggerVerbosity Verbosity { get; set; } = Microsoft.Build.Framework.LoggerVerbosity.Quiet;
+
+		/// <inheritdoc/>
+		public string? Parameters { get; set; }
+
+		/// <inheritdoc/>
+		public void Initialize(Microsoft.Build.Framework.IEventSource eventSource) =>
+			eventSource.StatusEventRaised += (_, raised) =>
+			{
+				if (raised is Microsoft.Build.Framework.ProjectEvaluationStartedEventArgs) Interlocked.Increment(ref _count);
+			};
+
+		/// <inheritdoc/>
+		public void Shutdown()
+		{
+		}
 	}
 
 	/// <summary>

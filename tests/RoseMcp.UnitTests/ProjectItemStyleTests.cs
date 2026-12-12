@@ -115,6 +115,29 @@ public sealed class ProjectItemStyleTests
 	}
 
 	/// <summary>
+	/// A name under a condition is one only evaluation can say holds, so it does not count, while a Remove under
+	/// one still takes the name back: wrong either way, the answer is a file reported outside the build rather than
+	/// one placed in a compilation whose build -- a framework, a configuration -- leaves it out.
+	/// </summary>
+	[Test]
+	[Arguments("""<ItemGroup Condition="'$(TargetFramework)' == 'net48'"><Compile Include="Views\Page.cs" /></ItemGroup>""", false)]
+	[Arguments("""<ItemGroup><Compile Include="Views\Page.cs" Condition="'$(Configuration)' == 'Debug'" /></ItemGroup>""", false)]
+	[Arguments("""<Choose><When Condition="true"><ItemGroup><Compile Include="Views\Page.cs" /></ItemGroup></When></Choose>""", false)]
+	[Arguments("""<ItemGroup><Compile Include="Views\Page.cs" /></ItemGroup><ItemGroup Condition="'$(X)' == ''"><Compile Remove="Views\Page.cs" /></ItemGroup>""", false)]
+	[Arguments("""<ItemGroup Condition=""><Compile Include="Views\Page.cs" /></ItemGroup>""", true)]
+	public void Does_not_count_a_name_only_a_condition_puts_in(string groups, bool expected)
+	{
+		var directory = Path.Combine(Path.GetTempPath(), "listing");
+		var project = $"""
+			<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+			  {groups}
+			</Project>
+			""";
+
+		ProjectItemStyle.Lists(project, directory, Path.Combine(directory, "Views", "Page.cs")).ShouldBe(expected);
+	}
+
+	/// <summary>
 	/// An SDK project can turn the globs off, and a repository that does it means it: the file list
 	/// is then as explicit as a legacy project's.
 	/// </summary>

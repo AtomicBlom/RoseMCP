@@ -14,8 +14,8 @@ public sealed class SourceItemsTests
 	public void A_compilation_of_a_multi_targeted_project_answers_with_its_frameworks_globs()
 	{
 		var sources = Sources(
-			project: new CompileGlobs(true, _ => true),
-			frameworks: new() { ["net10.0"] = new CompileGlobs(true, _ => false), ["net9.0"] = new CompileGlobs(true, _ => true) });
+			project: new CompileGlobs(true, _ => GlobReach.Matched),
+			frameworks: new() { ["net10.0"] = new CompileGlobs(true, _ => GlobReach.Excluded), ["net9.0"] = new CompileGlobs(true, _ => GlobReach.Matched) });
 
 		using var workspace = new AdhocWorkspace();
 		var ten = Add(workspace, "App(net10.0)");
@@ -35,6 +35,20 @@ public sealed class SourceItemsTests
 
 		globs.ShouldNotBeNull();
 		globs.Globs.ShouldBeFalse("its evaluation named every file it compiles");
+	}
+
+	/// <summary>
+	/// Why a file is out decides the advice: an <c>Exclude</c> or a <c>Remove</c> is lifted in the project's items,
+	/// while a file nothing reaches -- in a project that globs elsewhere, or one with no glob at all -- is put in by
+	/// naming it. A project that globs is not taken to have excluded every file it does not compile.
+	/// </summary>
+	[Test]
+	[Arguments(GlobReach.Excluded, true, LeftOut.Excluded)]
+	[Arguments(GlobReach.Unreached, true, LeftOut.Unreached)]
+	[Arguments(GlobReach.Unreached, false, LeftOut.Unnamed)]
+	public void A_file_left_out_is_left_out_for_where_the_globs_leave_it(GlobReach reach, bool globs, LeftOut why)
+	{
+		new CompileGlobs(globs, _ => reach).Why("Any.cs").ShouldBe(why);
 	}
 
 	/// <summary>No answer for a project the load did not evaluate, so the caller reads the project's text.</summary>

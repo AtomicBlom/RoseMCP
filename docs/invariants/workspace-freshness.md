@@ -16,7 +16,12 @@ Read before adding or changing a read path, a reload trigger, or the file watche
   is intermittent and still confident. Containment in a project's directory picks the project, and
   the project's evaluated `Compile` globs decide whether it compiles the file (`SourceItems`), for each
   framework of a multi-targeted one; a file the globs leave out, or one beside a project that lists
-  its files, has nothing claimed for it and is reported as not being in the build. Never decide this
+  its files, has nothing claimed for it and is reported as not being in the build, and a file the
+  worker writes there itself is written and left out of the snapshot the same way. Each glob is
+  rebuilt from its specs at the project's folder, which is where evaluation expands an item spec
+  wherever it was declared: the glob MSBuild reports roots it at the declaring file's folder instead,
+  so a `Remove` in a `Directory.Build.targets` matched through it misses the folder it removes and
+  takes out a project's own folder that shares a name with one beside the import. Never decide this
   from the project file's text where an evaluation answered: a project that imports its SDK through
   another file reads as one listing its files, and its new files would vanish from the compilation
   the build has them in. The text answers only for a project the load could not evaluate. The

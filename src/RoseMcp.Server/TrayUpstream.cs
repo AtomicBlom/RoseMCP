@@ -174,14 +174,15 @@ public sealed class TrayUpstream : RelayUpstream
 	/// said once at information; any other refusal is logged with the broker's reason. Neither throws: the
 	/// broker keeps the table for a person to read, and a session works the same whether or not it is in it.
 	/// </summary>
-	public override async Task IntroduceAsync(RelayClient client, CancellationToken cancellationToken)
+	public override async Task<bool> IntroduceAsync(RelayClient client, CancellationToken cancellationToken)
 	{
 		using var request = Request(RelayProtocol.ClientRoute, HttpMethod.Post);
 		request.Content = JsonContent.Create(client, options: ContractJson.Options);
 
 		using var answer = await _http.SendAsync(request, cancellationToken);
-		if (answer.IsSuccessStatusCode) return;
+		if (answer.IsSuccessStatusCode) return true;
 
+		// A broker from before the route keeps no table, so there is nothing it shows that could be out of date.
 		var unknownRoute = answer.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed;
 		if (unknownRoute)
 		{
@@ -191,7 +192,7 @@ public sealed class TrayUpstream : RelayUpstream
 					"The tray at {Endpoint} does not keep a table of its clients, so this session is not named in its window.", _endpoint);
 			}
 
-			return;
+			return true;
 		}
 
 		var reason = await answer.Content.ReadAsStringAsync(cancellationToken);
@@ -200,6 +201,8 @@ public sealed class TrayUpstream : RelayUpstream
 			_endpoint,
 			(int)answer.StatusCode,
 			reason.Length > 500 ? reason[..500] : reason);
+
+		return false;
 	}
 
 	/// <inheritdoc/>

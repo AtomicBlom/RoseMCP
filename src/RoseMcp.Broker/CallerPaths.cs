@@ -9,9 +9,10 @@ namespace RoseMcp.Broker;
 /// One place decides what "where the caller is standing" means, for the same reason one place
 /// decides which workspace a call meant: the two answers have to agree, and a tool that worked it
 /// out for itself would be the one that disagreed. A relayed session says where it is in
-/// <see cref="CallOrigin"/>; a session with no relay in front of it is answered by
-/// <see cref="BrokerOptions.DefaultWorkspaceRoot"/>, which is that process's own working directory
-/// and so is the same fact arrived at differently.
+/// <see cref="CallOrigin"/>, and a stdio broker with no relay in front of it sets the same at each call
+/// from where it reads its one client standing (<see cref="BrokerOptions.CallerDirectory"/>), so the two
+/// arrive at one fact differently. A call that says neither is answered by
+/// <see cref="BrokerOptions.DefaultWorkspaceRoot"/>, the process's own working directory.
 /// </para>
 /// <para>
 /// A <c>workspaceKey</c> changes which worker answers and not where a relative path is measured from.
@@ -28,9 +29,9 @@ public sealed class CallerPaths(IOptions<BrokerOptions> options)
 	public string Origin => CallOrigin.Directory ?? _options.DefaultWorkspaceRoot;
 
 	/// <summary>
-	/// The directory the caller is known to stand in, or null where it is not known: a relayed session
-	/// says, a stdio broker's own directory is its client's, and an http session with no relay in front
-	/// of it says nothing. Every result is made relative only to this -- a read's references
+	/// The directory the caller is known to stand in, or null where it is not known: a relayed session says, a stdio
+	/// broker with no relay in front of it reads where its one client stands at each call, and an http session with no
+	/// relay in front of it says nothing. Every result is made relative only to this -- a read's references
 	/// (<see cref="ResultPaths"/>) and a write's files (<see cref="WritePaths"/>) alike -- since a path
 	/// relative to a directory the caller is not in is a path that names nothing when it is sent back.
 	/// </summary>

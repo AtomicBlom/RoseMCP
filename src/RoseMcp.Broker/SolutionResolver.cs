@@ -295,7 +295,7 @@ public static class SolutionResolver
 		}
 	}
 
-	private static bool IsUnder(string path, string? directory)
+	internal static bool IsUnder(string path, string? directory)
 	{
 		if (string.IsNullOrEmpty(directory)) return false;
 

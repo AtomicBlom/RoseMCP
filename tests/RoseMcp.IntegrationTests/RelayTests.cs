@@ -15,7 +15,7 @@ public sealed class RelayTests
 {
 	/// <summary>
 	/// A stdio session relays to a tray that is already running, rather than starting workers of its
-	/// own -- and the directory its client started it in is what decides the workspace.
+	/// own -- and the directory its session stands in is what decides the workspace.
 	/// </summary>
 	/// <remarks>
 	/// Both halves in one test, because each is the other's control. That the tray holds the worker

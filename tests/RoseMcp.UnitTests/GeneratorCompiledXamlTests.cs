@@ -10,7 +10,9 @@ namespace RoseMcp.UnitTests;
 /// <summary>
 /// Markup in a dialect no stub stands in for, compiled inside the workspace by its framework's own generator -- a framework
 /// whose markup has its own namespace and whose generator writes <c>InitializeComponent</c> as the project compiles.
-/// Nothing needs stubbing there, and saying the code-behind reports errors that are not real is itself not true.
+/// Nothing needs stubbing there, and saying the code-behind reports errors that are not real is itself not true. Nor is
+/// it where the project has no code-behind for the markup's classes at all, which is the other question asked of the
+/// finished compilation.
 /// </summary>
 public sealed class GeneratorCompiledXamlTests
 {
@@ -73,6 +75,56 @@ public sealed class GeneratorCompiledXamlTests
 
 		var report = result.GeneratedTrees.ShouldHaveSingleItem().GetText(TestContext.Current!.Execution.CancellationToken).ToString();
 		report.ShouldContain("\"UnstubbedClasses\":[\"Game.MainView\"]", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A class the markup names and the project's own source declares is code-behind, which is where markup nothing
+	/// compiles shows its false errors; one it names and nothing declares is not.
+	/// </summary>
+	[Test]
+	public void Counts_the_classes_the_projects_own_source_declares()
+	{
+		var compilation = Compile(CodeBehind);
+
+		XamlCompiledElsewhere.Declaring(compilation, ["Game.MainView", "Game.Missing"]).ShouldBe(1);
+	}
+
+	/// <summary>
+	/// A class of the same name in a referenced assembly is somebody else's code, built with markup of its own, so it is
+	/// no code-behind of this project's and nothing here can report false errors for it.
+	/// </summary>
+	[Test]
+	public void A_class_only_a_referenced_assembly_declares_is_not_code_behind()
+	{
+		var corlib = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+		var library = CSharpCompilation.Create(
+			"Library",
+			[CSharpSyntaxTree.ParseText("namespace Game { public partial class MainView { } }")],
+			[corlib],
+			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+		var compilation = Compile("namespace Game { public class Unrelated { } }").AddReferences(library.ToMetadataReference());
+
+		compilation.GetTypeByMetadataName("Game.MainView").ShouldNotBeNull("the referenced class is visible to the project");
+		XamlCompiledElsewhere.Declaring(compilation, ["Game.MainView"]).ShouldBe(0);
+	}
+
+	/// <summary>An <c>x:Class</c> with no namespace names a class in the global namespace, which is still code-behind.</summary>
+	[Test]
+	public void Counts_a_class_in_the_global_namespace()
+	{
+		var compilation = Compile("public partial class MainView { public MainView() => InitializeComponent(); }");
+
+		XamlCompiledElsewhere.Declaring(compilation, ["MainView"]).ShouldBe(1);
+	}
+
+	/// <summary>A class in a namespace the compilation does not have is declared nowhere, rather than a failure.</summary>
+	[Test]
+	public void A_class_in_a_namespace_nothing_declares_is_not_code_behind()
+	{
+		var compilation = Compile(CodeBehind);
+
+		XamlCompiledElsewhere.Declaring(compilation, ["Nowhere.Deeper.MainView"]).ShouldBe(0);
 	}
 
 	private static Compilation Compile(string code, params (string Code, string Path)[] more)

@@ -99,6 +99,11 @@ public static partial class WorkspaceStatusReporter
 			// code-behind here at all, which only the finished compilation shows. The generators have just run, so this
 			// costs no second run.
 			var undialected = xaml is { Dialect: null, UnstubbedClasses.Count: > 0 };
+
+			// Markup naming no class has no code-behind to look for, so its count is known without a compilation. Left
+			// unset, it would be a count nobody worked out, which keeps the warning.
+			if (xaml is { Dialect: null, UnstubbedClasses.Count: 0 }) xaml = xaml with { CodeBehindCount = 0 };
+
 			if (undialected && await project.GetCompilationAsync(cancellationToken) is { } compilation)
 			{
 				var generatedFiles = generated.Select(document => document.FilePath).OfType<string>().ToArray();
@@ -167,12 +172,13 @@ public static partial class WorkspaceStatusReporter
 	public static IEnumerable<WorkspaceReason> XamlHealth(IReadOnlyList<XamlProjectReport> reports)
 	{
 		// Markup its framework's own generator compiles in the workspace needs no stand-in, and markup whose classes have
-		// no code-behind in the project is not the project's to build: neither leaves false errors.
+		// no code-behind in the project is not the project's to build: neither leaves false errors. A count nobody worked
+		// out is not a count of none, so it keeps the warning.
 		var undialected = reports
 			.Where(report => report.Xaml.Dialect is null
 				&& report.Xaml.MarkupFileCount > 0
 				&& report.Xaml.CompiledInWorkspaceBy is null
-				&& report.Xaml.CodeBehindCount > 0)
+				&& report.Xaml.CodeBehindCount is not 0)
 			.ToArray();
 
 		if (undialected.Length > 0)

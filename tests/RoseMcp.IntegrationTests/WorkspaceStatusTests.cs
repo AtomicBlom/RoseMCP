@@ -59,8 +59,9 @@ public sealed class WorkspaceStatusTests
 	/// <summary>
 	/// A project with no XAML framework and markup under it warns that its code-behind reports errors nothing stood
 	/// in for -- but only where it has code-behind. Markup whose class the project does not declare is not the
-	/// project's to build, as a test project's fixtures for builds of their own are not, and warning about it marked
-	/// a healthy project degraded.
+	/// project's to build, as a test project's fixtures for builds of their own are not, and warning about it would
+	/// mark a healthy project degraded. The count is worked out on every call, so code-behind written beside the
+	/// markup raises the warning at the next one.
 	/// </summary>
 	[Test]
 	public async Task Markup_the_project_has_no_code_behind_for_is_not_a_missing_dialect()
@@ -70,28 +71,73 @@ public sealed class WorkspaceStatusTests
 
 		var fixtures = fixture.Path("Simple", "Core", "Fixtures", "Elsewhere");
 		Directory.CreateDirectory(fixtures);
+		await File.WriteAllTextAsync(Path.Combine(fixtures, "View.xaml"), ViewMarkup, token);
+
+		await using var host = Host(fixture);
+		await host.StartAsync(token);
+
+		var before = await host.GetStatusAsync(token);
+		before.Projects.Single(project => project.Name == "Core").XamlMarkupCount.ShouldBe(1);
+		before.Health.ShouldNotContain(reason => reason.Kind == ReasonKinds.XamlNoDialect);
+
+		await File.WriteAllTextAsync(Path.Combine(fixtures, "View.xaml.cs"), ViewCodeBehind, token);
+
+		(await host.GetStatusAsync(token)).Health.ShouldContain(reason => reason.Kind == ReasonKinds.XamlNoDialect
+			&& reason.Projects.Contains("Core"));
+	}
+
+	/// <summary>
+	/// Markup that names no class with <c>x:Class</c> has no code-behind to report false errors, so it raises nothing,
+	/// though no dialect was chosen for it. Its count needs no compilation, and leaving it unworked would keep the
+	/// warning.
+	/// </summary>
+	[Test]
+	public async Task Markup_naming_no_class_is_not_a_missing_dialect()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var fixture = FixtureSolution.Copy("Simple", "Simple.sln");
+
+		var resources = fixture.Path("Simple", "Core", "Resources");
+		Directory.CreateDirectory(resources);
+		await File.WriteAllTextAsync(Path.Combine(resources, "Theme.xaml"), "<Panel xmlns=\"https://example.invalid/ui\" />", token);
+
+		await using var host = Host(fixture);
+		await host.StartAsync(token);
+		var status = await host.GetStatusAsync(token);
+
+		status.Projects.Single(project => project.Name == "Core").XamlMarkupCount.ShouldBe(1);
+		status.Health.ShouldNotContain(reason => reason.Kind == ReasonKinds.XamlNoDialect);
+	}
+
+	/// <summary>
+	/// The shape the warning was wrong about: a test project holding markup fixtures with their code-behind, each built
+	/// by a build of its own, and a <c>Compile Remove</c> keeping that code out of the project. The markup is still
+	/// globbed, but nothing the project compiles declares its class, so nothing reports false errors.
+	/// </summary>
+	[Test]
+	public async Task Fixtures_the_project_removes_from_its_compile_items_are_not_a_missing_dialect()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var fixture = FixtureSolution.Copy("Simple", "Simple.sln");
+
+		var project = fixture.Path("Simple", "Core", "Core.csproj");
+		var text = await File.ReadAllTextAsync(project, token);
 		await File.WriteAllTextAsync(
-			Path.Combine(fixtures, "View.xaml"),
-			"<Panel xmlns=\"https://example.invalid/ui\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"Elsewhere.View\" />",
+			project,
+			text.Replace("</Project>", "  <ItemGroup>\n    <Compile Remove=\"Fixtures\\**\" />\n  </ItemGroup>\n</Project>", StringComparison.Ordinal),
 			token);
 
-		await using (var host = Host(fixture))
-		{
-			await host.StartAsync(token);
-			(await host.GetStatusAsync(token)).Health.ShouldNotContain(reason => reason.Kind == ReasonKinds.XamlNoDialect);
-		}
+		var fixtures = fixture.Path("Simple", "Core", "Fixtures", "Elsewhere");
+		Directory.CreateDirectory(fixtures);
+		await File.WriteAllTextAsync(Path.Combine(fixtures, "View.xaml"), ViewMarkup, token);
+		await File.WriteAllTextAsync(Path.Combine(fixtures, "View.xaml.cs"), ViewCodeBehind, token);
 
-		await File.WriteAllTextAsync(
-			Path.Combine(fixtures, "View.xaml.cs"),
-			"namespace Elsewhere;\n\npublic partial class View\n{\n\tpublic View() => InitializeComponent();\n}\n",
-			token);
+		await using var host = Host(fixture);
+		await host.StartAsync(token);
+		var status = await host.GetStatusAsync(token);
 
-		await using (var host = Host(fixture))
-		{
-			await host.StartAsync(token);
-			(await host.GetStatusAsync(token)).Health.ShouldContain(reason => reason.Kind == ReasonKinds.XamlNoDialect
-				&& reason.Projects.Contains("Core"));
-		}
+		status.Projects.Single(core => core.Name == "Core").XamlMarkupCount.ShouldBe(1);
+		status.Health.ShouldNotContain(reason => reason.Kind == ReasonKinds.XamlNoDialect);
 	}
 
 	/// <summary>
@@ -298,6 +344,13 @@ public sealed class WorkspaceStatusTests
 		  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" Condition="'$(InWorkerEvaluation)' != 'true'" />
 		</Project>
 		""";
+
+	/// <summary>Markup in a namespace no stub dialect knows, naming a class nothing else builds.</summary>
+	private const string ViewMarkup =
+		"<Panel xmlns=\"https://example.invalid/ui\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"Elsewhere.View\" />";
+
+	/// <summary>The code-behind for <see cref="ViewMarkup"/>, calling the <c>InitializeComponent</c> nothing writes.</summary>
+	private const string ViewCodeBehind = "namespace Elsewhere;\n\npublic partial class View\n{\n\tpublic View() => InitializeComponent();\n}\n";
 
 	private static WorkspaceHost Host(FixtureSolution fixture) => new(
 		new WorkerOptions { SolutionPath = fixture.SolutionPath },

@@ -1,9 +1,7 @@
 using System.ComponentModel;
+using System.IO.Pipelines;
 
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -17,8 +15,8 @@ namespace RoseMcp.UnitTests;
 /// Which directory a call is measured from, as the broker's call filter decides it: the directory a relay sent, else
 /// where the host reads its one caller standing at that call, else the broker's own.
 /// <para>
-/// Through the broker's own filter on a loopback port, with a probe tool answering where the call was measured from,
-/// since a workspace tool would need a worker process this suite does not start.
+/// Through the broker's own filter over pipes, as a stdio client reaches it, with a probe tool answering where the
+/// call was measured from, since a workspace tool would need a worker process this suite does not start.
 /// </para>
 /// </summary>
 public sealed class CallerDirectoryTests
@@ -100,51 +98,68 @@ public sealed class CallerDirectoryTests
 		public string Origin() => paths.Origin;
 	}
 
-	/// <summary>A broker serving MCP over http on a loopback port, with the probe beside its tools.</summary>
+	/// <summary>A broker serving MCP over pipes, as a stdio host serves its one client, with the probe beside its tools.</summary>
 	private sealed class Broker : IAsyncDisposable
 	{
-		private readonly WebApplication _app;
+		private readonly ServiceProvider _services;
+		private readonly Pipe _toServer;
+		private readonly Pipe _toClient;
+		private readonly CancellationTokenSource _stop;
+		private readonly Task _running;
 
-		private Broker(WebApplication app, Uri endpoint)
+		private Broker(ServiceProvider services, Pipe toServer, Pipe toClient, CancellationTokenSource stop, Task running)
 		{
-			_app = app;
-			Endpoint = endpoint;
+			_services = services;
+			_toServer = toServer;
+			_toClient = toClient;
+			_stop = stop;
+			_running = running;
 		}
 
-		public Uri Endpoint { get; }
-
-		public static async Task<Broker> StartAsync(string defaultRoot, Func<string?>? callerDirectory, CancellationToken cancellationToken)
+		public static Task<Broker> StartAsync(string defaultRoot, Func<string?>? callerDirectory, CancellationToken cancellationToken)
 		{
-			var builder = WebApplication.CreateSlimBuilder();
-			builder.Logging.ClearProviders();
-			builder.WebHost.UseUrls("http://127.0.0.1:0");
-			builder.Services
+			var toServer = new Pipe();
+			var toClient = new Pipe();
+
+			var services = new ServiceCollection();
+			services.AddLogging();
+			services
 				.AddRoseMcpBroker(broker =>
 				{
 					broker.DefaultWorkspaceRoot = defaultRoot;
 					broker.CallerDirectory = callerDirectory;
 				})
 				.WithTools<Probe>()
-				.WithHttpTransport();
+				.WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
 
-			var app = builder.Build();
-			app.MapMcp();
+			var provider = services.BuildServiceProvider();
+			var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			var running = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
 
-			await app.StartAsync(cancellationToken);
-
-			return new Broker(app, new Uri(app.Urls.First() + "/"));
+			return Task.FromResult(new Broker(provider, toServer, toClient, stop, running));
 		}
 
+		/// <summary>The broker's one client.</summary>
 		public Task<McpClient> ConnectAsync(CancellationToken cancellationToken) =>
 			McpClient.CreateAsync(
-				new HttpClientTransport(new HttpClientTransportOptions { Endpoint = Endpoint }),
-				new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan },
+				new StreamClientTransport(_toServer.Writer.AsStream(), _toClient.Reader.AsStream()),
 				cancellationToken: cancellationToken);
 
 		public async ValueTask DisposeAsync()
 		{
-			await _app.StopAsync();
-			await _app.DisposeAsync();
+			await _stop.CancelAsync();
+
+			try
+			{
+				await _running;
+			}
+			catch (OperationCanceledException)
+			{
+				// Stopped, as asked.
+			}
+
+			_stop.Dispose();
+			await _services.DisposeAsync();
 		}
 	}
 }

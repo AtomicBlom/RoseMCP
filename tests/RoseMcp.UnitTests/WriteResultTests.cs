@@ -422,8 +422,10 @@ public sealed class WriteResultTests
 
 	/// <summary>
 	/// A project whose packages resolve to nothing has thousands of errors saying only that. Counted with the rest
-	/// they bury the one an edit made, and one appearing there is evidence about the restore rather than the edit,
-	/// so such a project is named with its count instead, and nothing claims the projects compile clean.
+	/// they bury the one an edit made, and a new name that does not resolve there is evidence about the restore
+	/// rather than the edit, so such a project is named with its count instead, and nothing claims the projects
+	/// compile clean. The notice says what the errors look like rather than that restore failed, since a project
+	/// with no restore output found may simply have its output somewhere the probe does not look.
 	/// </summary>
 	[Test]
 	public void Names_a_project_whose_errors_are_restores_rather_than_counting_them()
@@ -439,11 +441,32 @@ public sealed class WriteResultTests
 		verification.HasNoErrors.ShouldBeFalse();
 		verification.OthersErrors().ShouldBe(
 		[
-			"Mobile has no restore output, so its package references resolve to nothing and its 716 error(s), 2 of them "
-				+ "new, describe that rather than this edit: they are in neither introducedDiagnostics nor "
-				+ "preexistingErrorCount. rose_workspace_status says why the restore failed; rose_diagnostics with project "
-				+ "lists them.",
+			"Mobile has errors that read as a missing restore -- names that do not resolve, where no restore output was "
+				+ "found or the project's own restore failed -- so its 716 errors, 2 of them new, are counted apart from "
+				+ "this edit's, in neither introducedDiagnostics nor preexistingErrorCount. rose_workspace_status says what "
+				+ "restore did; rose_diagnostics with project lists them.",
 		]);
+	}
+
+	/// <summary>
+	/// One error set aside as restore's is one error, and the sentence about it agrees: a count written as "error(s)"
+	/// or a singular subject with a plural verb reads as a template rather than an answer.
+	/// </summary>
+	[Test]
+	public void One_error_set_aside_as_restores_is_named_as_one()
+	{
+		var verification = new RoseMcp.Worker.Verification
+		{
+			Ran = true,
+			Projects = ["Mobile"],
+			Unrestored = [new("Mobile", 1)],
+			IntroducedInUnrestored = 1,
+		};
+
+		var notice = verification.UnrestoredNotice().ShouldNotBeNull();
+
+		notice.ShouldContain("so its 1 error, which is new, is counted apart from this edit's");
+		notice.ShouldNotContain("(s)");
 	}
 
 	private static MemberEditResult Edit(string root, string file) => new()

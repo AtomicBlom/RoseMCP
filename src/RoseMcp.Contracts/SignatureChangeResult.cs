@@ -53,7 +53,7 @@ public sealed record SignatureChangeResult : WorkspaceMutationResult
 
 	/// <summary>
 	/// Errors in the solution that were there before the change and still are. A project whose errors
-	/// come from a restore that left it no packages is named in a notice instead.
+	/// read as a missing restore before the change is named in a notice instead.
 	/// </summary>
 	public int PreexistingErrorCount { get; init; }
 

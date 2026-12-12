@@ -132,7 +132,7 @@ internal sealed class EditPipeline
 		if (!_verify || !Changed) return;
 
 		Verification = await EditVerification.RunAsync(
-			_diagnostics, _snapshot.Solution, Solution, scope, path, usingsReach, cancellationToken);
+			_diagnostics, _snapshot, Solution, scope, path, usingsReach, cancellationToken);
 	}
 
 	/// <summary>
@@ -155,7 +155,7 @@ internal sealed class EditPipeline
 		Outcome = await WrittenAsync(rewritten, asked, cancellationToken);
 
 		Verification = await EditVerification.RunAsync(
-			_diagnostics, _snapshot.Solution, rewritten, scope, path, usingsReach, cancellationToken);
+			_diagnostics, _snapshot, rewritten, scope, path, usingsReach, cancellationToken);
 	}
 
 	/// <summary>

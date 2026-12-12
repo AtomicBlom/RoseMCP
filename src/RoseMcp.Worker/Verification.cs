@@ -44,19 +44,21 @@ public sealed record Verification
 	public IReadOnlyList<Tally> PreexistingAnalyzerFiles { get; init; } = [];
 
 	/// <summary>
-	/// The compiled projects whose errors are restore's rather than their code's
-	/// (<see cref="DiagnosticsService.AreRestores"/>), with how many errors each has now.
+	/// The compiled projects whose errors were restore's before the edit (<see cref="DiagnosticsService.AreRestores"/>),
+	/// with how many errors each has now that are not in <see cref="Introduced"/>.
 	/// <para>
-	/// Their errors are in neither <see cref="Introduced"/> nor <see cref="PreexistingCount"/>. A project whose
+	/// Those errors are in neither <see cref="Introduced"/> nor <see cref="PreexistingCount"/>. A project whose
 	/// packages resolve to nothing has thousands of errors that say only that, and counted with the rest they bury
-	/// the one this edit made; one more appearing there -- a call to a member of a type whose base is in a package --
-	/// is evidence about the restore, not about the edit. Named instead, as a solution-wide <c>rose_diagnostics</c>
-	/// names them.
+	/// the one this edit made; a new name that does not resolve there is evidence about the restore, not about the
+	/// edit. Named instead, as a solution-wide <c>rose_diagnostics</c> names them. Asked of the errors before the
+	/// edit, so a project that compiled clean is never made restore's by the edit's own unresolved name; and only
+	/// a name that does not resolve is set aside, so any other error the edit makes there is still in
+	/// <see cref="Introduced"/>.
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<Tally> Unrestored { get; init; } = [];
 
-	/// <summary>How many of the errors in <see cref="Unrestored"/> were not there before the edit.</summary>
+	/// <summary>How many of the errors in <see cref="Unrestored"/> were not there before the edit: new names that do not resolve.</summary>
 	public int IntroducedInUnrestored { get; init; }
 
 	/// <summary>
@@ -77,12 +79,19 @@ public sealed record Verification
 
 		var one = Unrestored.Count == 1;
 		var errors = Unrestored.Sum(project => project.Count);
-		var fresh = IntroducedInUnrestored > 0 ? $", {IntroducedInUnrestored} of them new," : string.Empty;
+		var fresh = IntroducedInUnrestored switch
+		{
+			0 => string.Empty,
+			_ when errors == 1 => ", which is new,",
+			_ => $", {IntroducedInUnrestored} of them new,",
+		};
 
-		return $"{Listed(Unrestored.Select(project => project.Name), "project")} {(one ? "has" : "have")} no restore output, "
-			+ $"so {(one ? "its" : "their")} package references resolve to nothing and {(one ? "its" : "their")} {errors} "
-			+ $"error(s){fresh} describe that rather than this edit: they are in neither introducedDiagnostics nor "
-			+ "preexistingErrorCount. rose_workspace_status says why the restore failed; rose_diagnostics with project lists them.";
+		return $"{Listed(Unrestored.Select(project => project.Name), "project")} {(one ? "has" : "have")} errors that read as a "
+			+ "missing restore -- names that do not resolve, where no restore output was found or the project's own restore "
+			+ "failed -- so "
+			+ $"{(one ? "its" : "their")} {Plural(errors, "error")}{fresh} {(errors == 1 ? "is" : "are")} counted apart from this edit's, in neither "
+			+ "introducedDiagnostics nor preexistingErrorCount. rose_workspace_status says what restore did; rose_diagnostics "
+			+ "with project lists them.";
 	}
 
 	/// <summary>
@@ -118,6 +127,8 @@ public sealed record Verification
 			_ => $"{string.Join(", ", all[..^1])} and {all[^1]}",
 		};
 	}
+
+	private static string Plural(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
 	/// <summary>
 	/// The sentence for <see cref="PreexistingAnalyzerCount"/>, or null where it is zero: the one case the
@@ -188,7 +199,10 @@ public sealed record Verification
 				+ "build that reads them can still fail.";
 
 	/// <summary>How many errors one project or one file holds.</summary>
-	/// <param name="Name">The project's name, or the file's name without its directory.</param>
+	/// <param name="Name">
+	/// The project's name, or the file's full path, which the broker names relative to the caller's directory: a
+	/// file's name alone would make two <c>Program.cs</c> one.
+	/// </param>
 	/// <param name="Count">How many errors it holds.</param>
 	public sealed record Tally(string Name, int Count);
 }

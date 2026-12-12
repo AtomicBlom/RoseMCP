@@ -35,7 +35,10 @@ public static class EditVerification
 	/// Compiles <paramref name="projects"/> before and after, and reports the difference.
 	/// </summary>
 	/// <param name="diagnostics">The shared analyser, so its cache is shared with rose_diagnostics.</param>
-	/// <param name="before">The solution as it was.</param>
+	/// <param name="before">
+	/// The snapshot the edit started from: the solution as it was, and which projects' own restore failed at its
+	/// load.
+	/// </param>
 	/// <param name="after">The solution as the edit leaves it.</param>
 	/// <param name="projects">Which projects to compile, by name.</param>
 	/// <param name="nearest">
@@ -49,7 +52,7 @@ public static class EditVerification
 	/// <param name="cancellationToken">Cancels the compilations, which are the expensive part.</param>
 	public static async Task<Verification> RunAsync(
 		DiagnosticsService diagnostics,
-		Solution before,
+		WorkspaceSnapshot before,
 		Solution after,
 		IReadOnlyList<string> projects,
 		string? nearest,
@@ -58,37 +61,55 @@ public static class EditVerification
 	{
 		if (projects.Count == 0) return Verification.NotRun;
 
-		var analyzed = ChangedProjects(before, after, projects);
+		var analyzed = ChangedProjects(before.Solution, after, projects);
 
-		var was = await ErrorsAsync(diagnostics, before, projects, analyzed, cancellationToken);
+		var was = await ErrorsAsync(diagnostics, before.Solution, projects, analyzed, cancellationToken);
 		var now = await ErrorsAsync(diagnostics, after, projects, analyzed, cancellationToken);
 
-		var movement = await TextMovement.BetweenAsync(before, after, cancellationToken);
-		var (introduced, resolved) = DiagnosticDelta.Compare(was, now, movement);
+		var movement = await TextMovement.BetweenAsync(before.Solution, after, cancellationToken);
 
-		// A project whose errors are restore's is named with its count rather than counted with the rest, on either
-		// side of the edit: thousands of errors saying its packages are missing bury the one this edit made.
-		var restores = Restores(after, now);
+		// A project's errors are restore's only where they already were before the edit. Decided after it, the first
+		// name an edit leaves unresolved in a project that compiled clean -- one with no packages, or whose restore
+		// output is somewhere the probe does not look -- would make the project restore's, and the edit's own error
+		// would leave the answer along with the import that fixes it.
+		var restores = Restores(before, was);
+
+		// Within such a project only a name that does not resolve is set aside, being all a missing restore explains;
+		// any other error the edit makes there is the edit's. Introduced and resolved are both counted over what is
+		// kept, so neither counts what the other leaves out.
+		bool SetAside(DiagnosticEntry entry) =>
+			restores.Contains(entry.Project) && DiagnosticsService.IsUnresolvedName(entry.Id);
+
+		var (introduced, resolved) = DiagnosticDelta.Compare(
+			[.. was.Where(entry => !SetAside(entry))], [.. now.Where(entry => !SetAside(entry))], movement);
+		var (introducedAside, _) = DiagnosticDelta.Compare(
+			[.. was.Where(SetAside)], [.. now.Where(SetAside)], movement);
+
+		// Every error in a restore's project is named with its project's count rather than counted with the rest,
+		// on either side of the edit, except a new one this edit made, which is listed as introduced.
 		var standing = now.Where(entry => !restores.Contains(entry.Project)).ToArray();
-		var introducedHere = introduced.Where(entry => !restores.Contains(entry.Project)).ToArray();
+		var introducedStanding = introduced.Where(entry => !restores.Contains(entry.Project)).ToArray();
+		var introducedInRestores = introduced.Where(entry => restores.Contains(entry.Project)).ToArray();
 
-		var ordered = Ordered(introducedHere, nearest);
-		var unread = UnreadConfigs(before, after, analyzed);
+		var ordered = Ordered(introduced, nearest);
+		var unread = UnreadConfigs(before.Solution, after, analyzed);
 		var fromAnalyzer = await FromAnalyzerAsync(diagnostics, after, projects, analyzed, cancellationToken);
 		var analyzerStanding = standing.Where(fromAnalyzer).ToArray();
-		var analyzerIntroduced = introducedHere.Where(fromAnalyzer).ToArray();
+		var analyzerIntroduced = introducedStanding.Where(fromAnalyzer).ToArray();
 
 		return new Verification
 		{
 			Ran = true,
 			Introduced = ordered,
 			ResolvedCount = resolved,
-			PreexistingCount = Math.Max(0, standing.Length - introducedHere.Length),
-			PreexistingIn = Remaining(standing, introducedHere, entry => entry.Project),
+			PreexistingCount = Math.Max(0, standing.Length - introducedStanding.Length),
+			PreexistingIn = Remaining(standing, introducedStanding, entry => entry.Project),
 			PreexistingAnalyzerCount = Math.Max(0, analyzerStanding.Length - analyzerIntroduced.Length),
-			PreexistingAnalyzerFiles = Remaining(analyzerStanding, analyzerIntroduced, entry => Path.GetFileName(entry.FilePath) ?? string.Empty),
-			Unrestored = Remaining([.. now.Where(entry => restores.Contains(entry.Project))], [], entry => entry.Project),
-			IntroducedInUnrestored = introduced.Count - introducedHere.Length,
+
+			// By path, which the broker names relative to the caller: two files called Program.cs are two files.
+			PreexistingAnalyzerFiles = Remaining(analyzerStanding, analyzerIntroduced, entry => entry.FilePath ?? string.Empty),
+			Unrestored = Remaining([.. now.Where(entry => restores.Contains(entry.Project))], introducedInRestores, entry => entry.Project),
+			IntroducedInUnrestored = introducedAside.Count,
 			Projects = projects,
 			AnalyzedProjects = analyzed,
 			Notices = [.. AnalyzerNotices(projects, analyzed), .. unread.Select(Describe)],
@@ -125,15 +146,18 @@ public static class EditVerification
 		return entry => !compiler.Contains(entry);
 	}
 
-	/// <summary>The projects among <paramref name="errors"/> whose errors are restore's (<see cref="DiagnosticsService.AreRestores"/>).</summary>
-	private static HashSet<string> Restores(Solution solution, IReadOnlyList<DiagnosticEntry> errors)
+	/// <summary>
+	/// The projects among <paramref name="errors"/> whose errors are restore's (<see cref="DiagnosticsService.AreRestores"/>),
+	/// asked of the errors there were before the edit, against the solution as it was.
+	/// </summary>
+	private static HashSet<string> Restores(WorkspaceSnapshot before, IReadOnlyList<DiagnosticEntry> errors)
 	{
 		var restores = new HashSet<string>(StringComparer.Ordinal);
 
 		foreach (var project in errors.GroupBy(entry => entry.Project, StringComparer.Ordinal))
 		{
-			var path = ProjectNames.Resolve(solution, project.Key)[0].FilePath;
-			if (DiagnosticsService.AreRestores(path, project.Select(entry => entry.Id))) restores.Add(project.Key);
+			var path = ProjectNames.Resolve(before.Solution, project.Key)[0].FilePath;
+			if (DiagnosticsService.AreRestores(path, project.Select(entry => entry.Id), before.RestoreFailed)) restores.Add(project.Key);
 		}
 
 		return restores;

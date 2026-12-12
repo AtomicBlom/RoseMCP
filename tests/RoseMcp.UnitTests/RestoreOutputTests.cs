@@ -175,6 +175,32 @@ public sealed class RestoreOutputTests
 		}
 	}
 
+	/// <summary>
+	/// A project whose own restore failed at the load can still hold the assets file of a restore that once worked,
+	/// naming packages that are gone, so the probe finds output and its unresolved names would read as its code's.
+	/// The restore report's word for it is what makes them restore's; and even then only a name that does not
+	/// resolve is, since nothing else is what a missing package explains.
+	/// </summary>
+	[Test]
+	public void A_project_whose_own_restore_failed_has_restores_errors_though_it_kept_old_output()
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var project = StageProject(root, "Mobile", assets: "{}", cache: Cache(success: true));
+
+			HasNoRestoreOutput(project.File).ShouldBeFalse("the old output is still there");
+
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], []).ShouldBeFalse();
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], ["mobile.csproj"]).ShouldBeTrue();
+			DiagnosticsService.AreRestores(project.File, ["CS1503"], ["Mobile.csproj"]).ShouldBeFalse();
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
 	private static string Cache(bool success) =>
 		$"{{ \"version\": 2, \"dgSpecHash\": \"vVBYfzCoCrg=\", \"success\": {(success ? "true" : "false")} }}";
 

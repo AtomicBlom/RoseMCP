@@ -25,6 +25,23 @@ public sealed class GitDirectoryTests
 		checkout.Git.Contains(checkout.InGitDirectory("HEAD")).ShouldBeTrue();
 	}
 
+	/// <summary>
+	/// The git directory's own path counts as inside it. Windows can raise <c>Changed</c> for <c>.git</c>
+	/// itself when git rewrites HEAD, and a match that only looks below the directory hands that event to
+	/// the watcher as a working-tree change. Asserted on the path rather than through a watcher, because
+	/// whether the event arrives at all depends on the machine.
+	/// </summary>
+	[Test]
+	public void The_git_directory_itself_is_inside_the_git_directory()
+	{
+		using var checkout = Checkout.Ordinary();
+		var gitDirectory = Path.Combine(checkout.Root, ".git");
+
+		checkout.Git.Contains(gitDirectory).ShouldBeTrue();
+		checkout.Git.Contains(gitDirectory + Path.DirectorySeparatorChar).ShouldBeTrue();
+		checkout.Git.Contains(checkout.Root).ShouldBeFalse();
+	}
+
 	[Test]
 	public void Finds_the_git_directory_of_an_ordinary_checkout()
 	{

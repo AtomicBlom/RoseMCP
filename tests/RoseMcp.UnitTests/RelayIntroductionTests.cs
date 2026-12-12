@@ -23,7 +23,7 @@ public sealed class RelayIntroductionTests
 		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker);
 		var folder = Directory.GetCurrentDirectory();
-		await using var relay = await TrayRelay.ConnectAsync(upstream, folder, NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(folder), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
 		upstream.Introductions.ShouldBeEmpty("nobody has asked anything, so there is nobody to name");
@@ -47,7 +47,7 @@ public sealed class RelayIntroductionTests
 	{
 		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 
 		var root = Path.Combine(Path.GetTempPath(), "rose-roots", "Shop");
 		await using var front = await RelayFront.OpenAsync(
@@ -69,7 +69,7 @@ public sealed class RelayIntroductionTests
 	{
 		await using var first = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(first);
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		await using var front = await RelayFront.OpenAsync(relay, RelayFront.Options("claude-code", "2.1.300"), cancellationToken);
 
 		await front.Agent.ListToolsAsync(cancellationToken: cancellationToken);
@@ -95,7 +95,7 @@ public sealed class RelayIntroductionTests
 	{
 		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
 		var upstream = new FakeUpstream(broker) { IntroductionsFail = true };
-		await using var relay = await TrayRelay.ConnectAsync(upstream, Directory.GetCurrentDirectory(), NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, SessionDirectory.Fixed(Directory.GetCurrentDirectory()), NullLoggerFactory.Instance, Patience, cancellationToken);
 		await using var front = await RelayFront.OpenAsync(relay, RelayFront.Options("claude-code", "2.1.300"), cancellationToken);
 
 		(await front.Agent.ListToolsAsync(cancellationToken: cancellationToken)).ShouldHaveSingleItem();
@@ -105,12 +105,41 @@ public sealed class RelayIntroductionTests
 		broker.Calls.ShouldContain("probe_read");
 	}
 
+	/// <summary>
+	/// A session that moves -- into a worktree, or to another folder -- has its next call sent from where it now
+	/// stands, and is introduced again so the broker names it by its new folder.
+	/// </summary>
+	[Test]
+	public async Task A_call_is_sent_from_where_the_session_stands_when_it_is_made(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var started = Directory.CreateDirectory(Path.Combine(root.Path, "scratch")).FullName;
+		var moved = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		var standing = started;
+
+		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
+		var upstream = new FakeUpstream(broker);
+		var directory = SessionDirectory.Following(started, () => standing);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, directory, NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var front = await RelayFront.OpenAsync(relay, RelayFront.Options("claude-code", "2.1.300"), cancellationToken);
+
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+		(await FirstAsync(upstream, cancellationToken)).Client.WorkingDirectory.ShouldBe(started);
+
+		standing = moved;
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+
+		broker.Origins.ShouldBe([started, moved]);
+		(await NextAsync(upstream, reached => reached.Client.WorkingDirectory == moved, cancellationToken)).Client.Session
+			.ShouldNotBeNullOrEmpty("the session that moved is introduced again from its new folder");
+	}
+
 	/// <summary>What the relay knows before its client has asked anything: its folder, its label and its client's process.</summary>
 	[Test]
 	public async Task The_facts_from_the_machine_are_known_before_the_client_speaks(CancellationToken cancellationToken)
 	{
 		var introduction = new ClientIntroduction(
-			CallSession.Mint(), Directory.GetCurrentDirectory(), "  ", () => (1717, "claude"), NullLogger.Instance);
+			CallSession.Mint(), SessionDirectory.Fixed(Directory.GetCurrentDirectory()), "  ", () => (1717, "claude"), NullLogger.Instance);
 
 		introduction.Known.ShouldBeFalse();
 
@@ -121,7 +150,7 @@ public sealed class RelayIntroductionTests
 		client.ClientName.ShouldBeNull();
 
 		var labelled = new ClientIntroduction(
-			CallSession.Mint(), Directory.GetCurrentDirectory(), "card 5.4", () => null, NullLogger.Instance);
+			CallSession.Mint(), SessionDirectory.Fixed(Directory.GetCurrentDirectory()), "card 5.4", () => null, NullLogger.Instance);
 		(await labelled.GatherAsync(null, null, cancellationToken)).Label.ShouldBe("card 5.4");
 	}
 

@@ -57,6 +57,44 @@ public sealed class WorkspaceStatusTests
 	}
 
 	/// <summary>
+	/// A project with no XAML framework and markup under it warns that its code-behind reports errors nothing stood
+	/// in for -- but only where it has code-behind. Markup whose class the project does not declare is not the
+	/// project's to build, as a test project's fixtures for builds of their own are not, and warning about it marked
+	/// a healthy project degraded.
+	/// </summary>
+	[Test]
+	public async Task Markup_the_project_has_no_code_behind_for_is_not_a_missing_dialect()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var fixture = FixtureSolution.Copy("Simple", "Simple.sln");
+
+		var fixtures = fixture.Path("Simple", "Core", "Fixtures", "Elsewhere");
+		Directory.CreateDirectory(fixtures);
+		await File.WriteAllTextAsync(
+			Path.Combine(fixtures, "View.xaml"),
+			"<Panel xmlns=\"https://example.invalid/ui\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"Elsewhere.View\" />",
+			token);
+
+		await using (var host = Host(fixture))
+		{
+			await host.StartAsync(token);
+			(await host.GetStatusAsync(token)).Health.ShouldNotContain(reason => reason.Kind == ReasonKinds.XamlNoDialect);
+		}
+
+		await File.WriteAllTextAsync(
+			Path.Combine(fixtures, "View.xaml.cs"),
+			"namespace Elsewhere;\n\npublic partial class View\n{\n\tpublic View() => InitializeComponent();\n}\n",
+			token);
+
+		await using (var host = Host(fixture))
+		{
+			await host.StartAsync(token);
+			(await host.GetStatusAsync(token)).Health.ShouldContain(reason => reason.Kind == ReasonKinds.XamlNoDialect
+				&& reason.Projects.Contains("Core"));
+		}
+	}
+
+	/// <summary>
 	/// MSBuild calls it a Failure when NuGet's vulnerability audit cannot reach its feed, naming
 	/// projects that went on to compile perfectly. Blaming them for it marked most of a solution as
 	/// failed, and a workspace that is always degraded says nothing.

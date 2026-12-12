@@ -1,14 +1,15 @@
 namespace RoseMcp.Broker;
 
 /// <summary>
-/// The branch checked out in the git checkout holding a directory, read from the checkout's own files.
+/// The branch checked out in the git checkout holding a directory, and the repository that checkout belongs
+/// to, read from the checkout's own files.
 /// <para>
 /// Read rather than asked of git, because it is asked on behalf of an agent session, by a relay that must
 /// not hold up the session or outlive it: a <c>HEAD</c> file is a line long, and reading one cannot prompt,
 /// hang or leave a child process behind. A worktree's <c>.git</c> is a file naming the directory its
 /// <c>HEAD</c> is in, which is followed the same way. Anything unexpected -- no checkout, a file that cannot
 /// be read, a <c>HEAD</c> in a shape this does not know -- is no branch rather than an error, since the branch
-/// only ever labels something.
+/// only ever labels something, and no repository, which a caller takes as nothing in common.
 /// </para>
 /// </summary>
 public static class GitBranch
@@ -26,7 +27,26 @@ public static class GitBranch
 	/// The branch checked out in the checkout holding <paramref name="directory"/>; "detached at" and seven
 	/// digits of the commit for a detached head; null where there is no checkout or it cannot be read.
 	/// </summary>
-	public static string? Of(string? directory)
+	public static string? Of(string? directory) => FromCheckout(directory, (_, git) => FromHead(git));
+
+	/// <summary>
+	/// The repository the checkout holding <paramref name="directory"/> belongs to, as the full path of its common
+	/// git directory: one answer for a repository's main checkout and every worktree of it, and null where there is
+	/// no checkout or it cannot be read.
+	/// </summary>
+	public static string? RepositoryOf(string? directory) => FromCheckout(directory, (_, git) => CommonDirectoryOf(git));
+
+	/// <summary>
+	/// The top directory of the checkout holding <paramref name="directory"/>: the one its <c>.git</c> is in. A main
+	/// checkout and each worktree of it are checkouts of their own; null where there is no checkout.
+	/// </summary>
+	public static string? CheckoutOf(string? directory) => FromCheckout(directory, (checkout, _) => checkout);
+
+	/// <summary>
+	/// Finds the checkout holding <paramref name="directory"/> and reads <paramref name="read"/> from it: the
+	/// checkout's top directory, and its git directory.
+	/// </summary>
+	private static string? FromCheckout(string? directory, Func<string, string, string?> read)
 	{
 		if (string.IsNullOrWhiteSpace(directory)) return null;
 
@@ -36,8 +56,8 @@ public static class GitBranch
 			{
 				var dotGit = Path.Combine(current.FullName, ".git");
 
-				if (Directory.Exists(dotGit)) return FromHead(dotGit);
-				if (File.Exists(dotGit)) return GitDirectoryOf(dotGit) is { } linked ? FromHead(linked) : null;
+				if (Directory.Exists(dotGit)) return read(current.FullName, dotGit);
+				if (File.Exists(dotGit)) return GitDirectoryOf(dotGit) is { } linked ? read(current.FullName, linked) : null;
 			}
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -46,6 +66,22 @@ public static class GitBranch
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// A worktree's git directory names its repository's in a <c>commondir</c> file, relative to itself where it is
+	/// not absolute; a git directory without one is its repository's own.
+	/// </summary>
+	private static string CommonDirectoryOf(string gitDirectory)
+	{
+		var commonFile = Path.Combine(gitDirectory, "commondir");
+		var common = File.Exists(commonFile) ? FirstLine(commonFile)?.Trim() : null;
+
+		var resolved = string.IsNullOrEmpty(common) ? gitDirectory
+			: Path.IsPathRooted(common) ? common
+			: Path.Combine(gitDirectory, common);
+
+		return Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved));
 	}
 
 	/// <summary>The branch a <c>HEAD</c> line names: a ref under <c>refs/heads/</c>, or a commit for a detached head.</summary>

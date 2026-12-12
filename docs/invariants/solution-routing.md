@@ -106,6 +106,17 @@ Read before changing how a call picks its workspace: `SolutionResolver`, `Worksp
   as known. False is the default because a host that forgets the setting then costs longer paths
   rather than wrong ones; `RelayTests` holds the http host to it for writes and `BrokerForwardingTests`
   for `rose_find_references`. The other reads still carry absolute paths.
+- **The calling session's directory is where its client stands at that call, not where it started
+  the relay.** A session moves after its servers start -- into a worktree, into another folder, or it
+  runs in a worktree of the project its servers were started in -- and a directory fixed at the start
+  then names a checkout the session has left, with every consequence of the rule above: a relative
+  path resolves into the main checkout, a bare call loads the main checkout's solution, and results
+  come back relative to it. `SessionDirectory` reads the client's process directory on every call,
+  where that directory spoke for the session when the relay started (the relay's own, or another
+  checkout of the same repository), and otherwise keeps the relay's. An editor host's process
+  directory says nothing about its session, and a client that started the relay in another folder of
+  its own checkout chose that folder, which is why the relay decides whether to follow rather than
+  always following. See [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md).
 - **The hop to a worker or a live-app host is absolute-only, and they refuse a relative path.** A
   worker resolves one against its own working directory, which is its solution's root: the right
   answer for the call it was given and the wrong one for a call it should never have received, since

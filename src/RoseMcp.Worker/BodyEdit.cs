@@ -30,13 +30,16 @@ public static class BodyEdit
 	/// The body with <paramref name="find"/> replaced, matched on the token stream so indentation and
 	/// line endings cannot cause a miss.
 	/// <para>
-	/// A comment is trivia rather than a token, so the matching cannot see one at all: an anchor
-	/// carrying a comment would match on the code around it, leave the comment in the file where it is,
-	/// and splice a replacement underneath it. An anchor carrying one is refused for that reason, which
-	/// is the only place the token stream being the unit of matching is a limit rather than the point.
+	/// A comment is trivia rather than a token, so the matching cannot see one at all, and that makes the
+	/// token stream a limit rather than the point in two places. An anchor carrying a comment would match
+	/// on the code around it, leave the comment in the file where it is, and splice a replacement
+	/// underneath it, so it is refused. And the splice runs from the first token matched to the last, so
+	/// a comment, a directive, or the code an inactive <c>#if</c> leaves out, lying between two of them,
+	/// would go with it without find ever naming it: a match like that is refused too, before anything is
+	/// written, unless the replacement carries each one.
 	/// </para>
 	/// <para>
-	/// <paramref name="includeTrivia"/> is the way past that limit for the text a token stream cannot
+	/// <paramref name="includeTrivia"/> is the way past both limits for the text a token stream cannot
 	/// reach: the words inside a <c>//</c> comment, and the characters inside a string. Matching is then
 	/// exact text rather than tokens -- whitespace counts, because inside a comment or a literal it is
 	/// the content being edited -- and the replacement is spliced exactly as written for the same reason.
@@ -73,7 +76,8 @@ public static class BodyEdit
 	/// </param>
 	/// <exception cref="ArgumentException">
 	/// Nothing matched, more than one thing did, find carries a comment the token matching cannot see,
-	/// or the match straddles code and trivia.
+	/// the match spans a comment, directive or inactive code the replacement does not carry, or the
+	/// match straddles code and trivia.
 	/// </exception>
 	public static string Anchored(
 		string body,
@@ -136,6 +140,15 @@ public static class BodyEdit
 		// Token by token rather than as one span, because what lies between two of them was not in find:
 		// a comment there is trivia the matching could not see, and the caller did not ask to change it.
 		foreach (var token in present.Skip(at).Take(wanted.Count)) matched?.Invoke(token.Span);
+
+		// The splice runs from the first token matched to the last, so trivia between them goes with it. A
+		// comment, a directive or inactive code there was never in find, and losing it is a change nobody
+		// asked for that nothing about the result shows until someone reads the file. Refused before
+		// anything is written, unless the replacement carries it, which is the caller putting it where it
+		// belongs.
+		var dropped = Dropped(body, start, end, replace);
+
+		if (dropped.Count > 0) throw new ArgumentException(DroppedMessage(dropped, replace));
 
 		var placed = Given(Placed(replace, IndentOf(body, start), mixed), lineEnding ?? Whitespace.EndingOf(body), out var changed);
 		var spliced = string.Concat(body.AsSpan(0, start), placed, body.AsSpan(end));
@@ -718,6 +731,80 @@ public static class BodyEdit
 			.Where(MemberSyntax.IsComment)
 			.Select(trivia => First(trivia.ToString()))
 			.FirstOrDefault();
+
+	/// <summary>
+	/// Each comment, directive and run of inactive code lying wholly between <paramref name="start"/> and
+	/// <paramref name="end"/> of <paramref name="body"/> that <paramref name="replace"/> does not carry, as its first
+	/// line, in the order the body has them.
+	/// <para>
+	/// Compared without whitespace, since the replacement is laid out afresh and a comment it carries need not keep
+	/// the indentation or line breaks it had. Each occurrence in the replacement carries one, so two identical
+	/// comments need two. Inactive code is the text under an <c>#if</c> the lexer, defining no symbols, did not
+	/// take: a replacement carrying only the <c>#if</c> and <c>#endif</c> lines would otherwise lose the code
+	/// between them, which compiles in whichever build defines the symbol.
+	/// </para>
+	/// </summary>
+	private static IReadOnlyList<string> Dropped(string body, int start, int end, string replace)
+	{
+		var between = SyntaxFactory.ParseTokens(body)
+			.SelectMany(token => token.LeadingTrivia.Concat(token.TrailingTrivia))
+			.Where(trivia => trivia.SpanStart >= start && trivia.Span.End <= end)
+			.Where(trivia => MemberSyntax.IsComment(trivia)
+				|| trivia.IsDirective
+				|| trivia.IsKind(SyntaxKind.DisabledTextTrivia))
+			.Select(trivia => trivia.ToString())
+			.Where(text => Squeezed(text).Length > 0)
+			.ToList();
+
+		var carried = Squeezed(replace);
+		var lost = new bool[between.Count];
+
+		// Longest first, because a short comment can lie inside a longer one's text, and taken first it spends the
+		// occurrence the longer one needed. A taken occurrence becomes a space, which no squeezed text holds, so
+		// nothing later matches across it.
+		foreach (var index in Enumerable.Range(0, between.Count).OrderByDescending(index => Squeezed(between[index]).Length))
+		{
+			var squeezed = Squeezed(between[index]);
+			var at = carried.IndexOf(squeezed, StringComparison.Ordinal);
+
+			if (at < 0)
+			{
+				lost[index] = true;
+				continue;
+			}
+
+			carried = string.Concat(carried.AsSpan(0, at), " ", carried.AsSpan(at + squeezed.Length));
+		}
+
+		return [.. between.Where((_, index) => lost[index]).Select(First)];
+	}
+
+	/// <summary>
+	/// Why a match is refused for what lies between its tokens, naming every piece, and the ways past it. A removal
+	/// is told first how to take them with it, since that is as likely to be what was meant as keeping them.
+	/// </summary>
+	private static string DroppedMessage(IReadOnlyList<string> dropped, string replace)
+	{
+		var quoted = dropped.Select(text => $"'{text}'").ToList();
+		var named = quoted.Count == 1 ? quoted[0] : $"{string.Join(", ", quoted[..^1])} and {quoted[^1]}";
+		var removing = string.IsNullOrWhiteSpace(replace);
+
+		var reason = $"find spans {named}, between the code it matches. Matching is on the tokens, and a comment, a "
+			+ "directive or the code an #if leaves out is not one, so none of that is in find, and "
+			+ (removing ? "removing the match" : "the replacement")
+			+ " would drop it. ";
+
+		var ways = removing
+			? "To remove it too, write the whole body with code, or pass includeTrivia to match the text with it in. "
+				+ "To keep it, narrow find to the code on one side of it."
+			: "Carry it in replace where it belongs, narrow find to the code on one side of it, write the whole body "
+				+ "with code, or pass includeTrivia to match the text with it in.";
+
+		return reason + ways;
+	}
+
+	/// <summary>The text with every whitespace character taken out.</summary>
+	private static string Squeezed(string text) => string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
 
 	/// <summary>
 	/// The replacement laid out for where it lands: the baseline the caller wrote it at taken off

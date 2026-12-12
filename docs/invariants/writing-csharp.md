@@ -44,13 +44,14 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
   alternatives: a whole-file hunk nobody can read, or inventing a hunk header that is not a patch.
 - **A write names every line it changed that nothing it was asked to do reaches.** Layout the
   formatter has no rule about is layout nothing checks. A body reflowed by an insertion, or a value
-  pulled up onto its declaration's line: each compiles, passes `dotnet format` and reports success. A caller who can find any of it only by
-  reading the file back has no reason left to use a tool rather than a text edit. So
-  `EditPipeline.WriteAsync` takes an `Asked`, the spans of each file as it was that the request
-  reaches. `Overreach` diffs the lines and names every one that changed outside those spans, first
-  among what the result says. The spans are declared by the tool that makes the edit, where the
-  rewrite is worked out, rather than inferred from what changed, because a span drawn to fit the
-  change would cover the damage it exists to find. Each is as narrow as the request:
+  pulled up onto its declaration's line: each compiles, passes `dotnet format` and reports success.
+  A caller who can find any of it only by reading the file back has no reason left to use a tool
+  rather than a text edit. So `EditPipeline.WriteAsync` takes an `Asked`, the spans of each file as
+  it was that the request reaches. `Overreach` diffs the lines and names every one that changed
+  outside those spans, first among what the result says. The spans are declared by the tool that
+  makes the edit, where the rewrite is worked out, rather than inferred from what changed, because
+  a span drawn to fit the change would cover the damage it exists to find. Each is as narrow as
+  the request:
   - A whole body asks for the body, and for the end of the signature only when an arrow trades
     places with a block.
   - An anchor asks for each token it matched, so a comment between two of them is not the caller's.
@@ -65,10 +66,11 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
   tell that from a reflow. It says nothing about what happens inside the spans: a replacement
   written at the wrong depth is still the replacement the caller asked for.
 - **An anchored find never takes a comment it did not match.** The splice runs from the first token
-  matched to the last, so a comment or directive between them goes with it, and find cannot have
-  asked for that: matching is on the tokens. `BodyEdit.Anchored` refuses such a match before anything
-  is written, naming what it would drop, unless the replacement carries it. Naming it afterwards, as
-  overreach, leaves the comment to be retyped from memory.
+  matched to the last, so a comment, a directive or the code an inactive `#if` leaves out between
+  them goes with it, and find cannot have asked for that: matching is on the tokens.
+  `BodyEdit.Anchored` refuses such a match before anything is written, naming everything it would
+  drop, unless the replacement carries each piece, so two identical comments need two. Naming them
+  afterwards, as overreach, leaves them to be retyped from memory.
 - **`rose_format` says what it checked, never that a file is formatted.** It applies Roslyn's
   formatter and the whitespace pass, which is what `dotnet format`'s whitespace check, IDE0055,
   applies, so a clean result means that check will pass the file, not that a reviewer will. It

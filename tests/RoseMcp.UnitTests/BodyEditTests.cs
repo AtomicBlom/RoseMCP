@@ -107,6 +107,93 @@ public sealed class BodyEditTests
 	}
 
 	/// <summary>
+	/// Two comments with the same text are two comments. A replacement carrying the text once carries one of them, and
+	/// the other would go without a word if finding the text anywhere counted for both.
+	/// </summary>
+	[Test]
+	public void Refuses_a_replacement_carrying_one_of_two_identical_comments()
+	{
+		var body = "{\n\tTry();\n\t// Retry.\n\tTry();\n\t// Retry.\n\tTry();\n}";
+		var find = "Try();\nTry();\nTry();";
+
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, find, "// Retry.\nTry();\nTry();")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'// Retry.'", Case.Sensitive);
+		BodyEdit.Anchored(body, find, "Try();\n// Retry.\nTry();\n// Retry.\nTry();").ShouldContain("// Retry.", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// The code under an <c>#if</c> the lexer does not take is neither a token nor a directive, so a replacement
+	/// carrying the <c>#if</c> and <c>#endif</c> lines would drop it unseen -- and it is code, compiled in whichever
+	/// build defines the symbol. It counts as something the match spans, and a replacement carrying it is taken.
+	/// </summary>
+	[Test]
+	public void Refuses_a_match_that_would_drop_the_code_an_if_leaves_out()
+	{
+		var body = "{\n\tvar x = 1;\n#if DEBUG\n\tLog(x);\n#endif\n\treturn x;\n}";
+		var find = "var x = 1;\nreturn x;";
+
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, find, "#if DEBUG\n#endif\nreturn 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'Log(x);'", Case.Sensitive);
+		error.Message.ShouldNotContain("'#if DEBUG'", Case.Sensitive);
+
+		BodyEdit.Anchored(body, find, "#if DEBUG\nLog(x);\n#endif\nreturn 2;").ShouldContain("Log(x);", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// Every piece the match would drop is named, in the order the body has them, so one refusal says everything the
+	/// replacement has to carry rather than one call per comment.
+	/// </summary>
+	[Test]
+	public void Names_every_piece_a_match_would_drop()
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(
+				"{\n\tvar x = 1;\n\t// One.\n\tx++;\n\t/* Two. */\n\treturn x;\n}",
+				"var x = 1;\nx++;\nreturn x;",
+				"return 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("'// One.' and '/* Two. */'", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A comment whose text lies inside a longer one's is matched after it, so it cannot spend the occurrence the
+	/// longer one needed and leave a replacement that carries both refused.
+	/// </summary>
+	[Test]
+	public void Takes_a_replacement_carrying_a_comment_inside_a_longer_one()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\tvar x = 1;\n\t// Step\n\tx++;\n\t// Step back\n\treturn x;\n}",
+			"var x = 1;\nx++;\nreturn x;",
+			"// Step back\n// Step\nreturn 2;");
+
+		body.ShouldContain("// Step back", Case.Sensitive);
+		body.ShouldContain("return 2;", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A removal spanning a comment is as likely to mean the comment as to mean only the code, and carrying it in
+	/// replace is no help to someone who wants it gone. The refusal names the payloads that remove it too.
+	/// </summary>
+	[Test]
+	public void Tells_a_removal_spanning_a_comment_how_to_take_it_too()
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(
+				"{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}",
+				"var x = 1;\nreturn x;",
+				string.Empty)).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain("removing the match would drop it", Case.Sensitive);
+		error.Message.ShouldContain("write the whole body with code", Case.Sensitive);
+		error.Message.ShouldContain("includeTrivia", Case.Sensitive);
+	}
+
+	/// <summary>
 	/// A replacement whose continuation lines were written for the destination gets the destination's
 	/// indentation put on top of them, twice over. The first line of a spliced fragment is written
 	/// flush, because the splice point already carries the indentation of the line it lands on -- so

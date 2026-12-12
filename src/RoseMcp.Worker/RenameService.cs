@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 using Microsoft.CodeAnalysis;
@@ -127,7 +128,8 @@ public static class RenameService
 
 	/// <summary>
 	/// What to say about the ambiguous uses: those given the new name, in the tense of an apply or a preview, and
-	/// each reason one kept the old name.
+	/// each reason one kept the old name. Nothing checks what a use binds to once the rename lands, so none of this
+	/// says what it does bind to: only that the renamed type is no longer a candidate.
 	/// </summary>
 	private static IEnumerable<string> AmbiguityNotices(AmbiguousOutcome outcome, string oldName, string newName, bool applied)
 	{
@@ -138,23 +140,24 @@ public static class RenameService
 				: $"An apply would rename {outcome.Taken.Count} more use(s) of '{oldName}', listed in ambiguousUses, which bind";
 
 			yield return $"{renamed} to nothing because the name is ambiguous between this type and one an assembly the "
-				+ "project references declares (CS0104). Left alone, each would bind to that type once the rename lands. "
+				+ "project references declares (CS0104). Left alone, each would lose this type as a candidate once the rename "
+				+ "lands, and bind to the other where only one is left. "
 				+ $"Each {(applied ? "now names" : "would name")} {newName}: check that is the one it meant.";
 		}
 
 		if (outcome.Guesses.Count > 0)
 		{
 			yield return $"{outcome.Guesses.Count} use(s) of '{oldName}' in ambiguousUsesLeft keep the old name: each is "
-				+ "ambiguous between this type and another declared in this solution, so nothing says which of the two it "
-				+ "was written against. Once the rename lands each binds to the other; rename or qualify the ones that meant "
-				+ "this type.";
+				+ "ambiguous between this type and another declared in this solution, so nothing says which it was written "
+				+ "against. Once the rename lands this type is no longer a candidate, so each binds to another or stays "
+				+ "ambiguous between the rest; rename or qualify the ones that meant this type.";
 		}
 
 		if (outcome.Touched.Count > 0)
 		{
-			yield return $"{string.Join(", ", outcome.Touched.Select(use => use.Place))} in ambiguousUsesLeft keep the old "
-				+ "name because the renamer had already changed the text there, and writing over it could undo what it did. "
-				+ "Once the rename lands each binds to the other candidate. Check them.";
+			yield return $"{string.Join(", ", outcome.Touched.Select(use => use.Place))} in ambiguousUsesLeft are as the "
+				+ "renamer left them, which is not the new name: it had changed the text there, and writing over it could "
+				+ "undo what it did. Check that each names the type it meant.";
 		}
 	}
 
@@ -164,9 +167,9 @@ public static class RenameService
 	/// <para>
 	/// Roslyn's renamer takes only what binds to the type, so these stay as they are -- and a rename is the usual
 	/// way out of exactly this ambiguity, when an implicit using brings in a framework type of the same name. Left
-	/// with the old name, each use stops being ambiguous the moment the rename lands and binds to the other
-	/// candidate, which can compile. So they are found before the rename, while the ambiguity still says which
-	/// types each could have meant.
+	/// with the old name, each use loses the renamed type as a candidate the moment the rename lands, and where one
+	/// other is left it binds to that one, which can compile. So they are found before the rename, while the
+	/// ambiguity still says which types each could have meant.
 	/// </para>
 	/// <para>
 	/// Looked for wherever the type can be seen: every project compiling a file that declares it, which for a
@@ -359,7 +362,13 @@ public static class RenameService
 	/// <c>#if</c> is compiled by only some of them. The file is one file, which <see cref="SolutionWriter"/> writes once
 	/// from the first copy it meets, so each copy is given every change any copy made. Otherwise what is written depends
 	/// on the order the frameworks loaded in, and the snapshot published afterwards holds a text for a file that disk
-	/// does not. Where two copies changed the same text differently, the first copy's change is the one kept.
+	/// does not.
+	/// </para>
+	/// <para>
+	/// The copies are compared by the text each leaves in a region of the file, not change by change, because Roslyn
+	/// describes one edit more than one way: a copy the renamer rewrote is diffed by its syntax, which reports
+	/// <c>Door</c> inserted in front of <c>Lock</c>, while a copy edited here reports <c>Lock</c> replaced by
+	/// <c>DoorLock</c>. Where two copies leave different text in one region, the first copy's is kept.
 	/// </para>
 	/// </summary>
 	private static async Task<(Solution Solution, IReadOnlyList<string> Disagreements)> WithLinkedCopiesAgreedAsync(
@@ -391,33 +400,93 @@ public static class RenameService
 			if (texts.All(text => text.ContentEquals(texts[0]))) continue;
 
 			var original = await before.GetDocument(id)!.GetTextAsync(cancellationToken);
-			var merged = new List<TextChange>();
+			var changes = new List<(int Copy, TextChange Change)>();
 
-			foreach (var copy in copies)
+			for (var copy = 0; copy < copies.Length; copy++)
 			{
-				var changes = await after.GetDocument(copy)!.GetTextChangesAsync(before.GetDocument(copy)!, cancellationToken);
-
-				foreach (var change in changes)
-				{
-					if (merged.Contains(change)) continue;
-
-					var clashes = merged.Any(kept => (kept.Span.Start < change.Span.End && change.Span.Start < kept.Span.End)
-						|| kept.Span.Start == change.Span.Start);
-
-					if (clashes)
-					{
-						disagreements.Add($"{document.FilePath}:{original.Lines.GetLinePosition(change.Span.Start).Line + 1}");
-						continue;
-					}
-
-					merged.Add(change);
-				}
+				var made = await after.GetDocument(copies[copy])!.GetTextChangesAsync(before.GetDocument(copies[copy])!, cancellationToken);
+				changes.AddRange(made.Select(change => (copy, change)));
 			}
 
-			after = after.WithDocumentText(copies, original.WithChanges(merged.OrderBy(change => change.Span.Start)));
+			var merged = new List<TextChange>();
+
+			foreach (var (span, members) in Regions(changes))
+			{
+				var unchanged = original.ToString(span);
+
+				var results = Enumerable.Range(0, copies.Length)
+					.Select(copy => Applied(original, span, members.Where(member => member.Copy == copy).Select(member => member.Change)))
+					.Where(result => !string.Equals(result, unchanged, StringComparison.Ordinal))
+					.Distinct(StringComparer.Ordinal)
+					.ToArray();
+
+				if (results.Length == 0) continue;
+
+				if (results.Length > 1)
+				{
+					disagreements.Add($"{document.FilePath}:{original.Lines.GetLinePosition(span.Start).Line + 1}");
+				}
+
+				merged.Add(new TextChange(span, results[0]));
+			}
+
+			after = after.WithDocumentText(copies, original.WithChanges(merged));
 		}
 
 		return (after, [.. disagreements.Distinct(StringComparer.Ordinal)]);
+	}
+
+	/// <summary>
+	/// <paramref name="changes"/> grouped by the region of the original text they reach, in order. Changes are one
+	/// region where they overlap, or where one is an insertion at the other's edge: <c>Door</c> inserted in front of
+	/// <c>Lock</c> and <c>Lock</c> replaced by <c>DoorLock</c> are one edit described two ways. Two replacements that
+	/// only meet end to start are two edits, and two regions.
+	/// </summary>
+	private static List<(TextSpan Span, List<(int Copy, TextChange Change)> Members)> Regions(
+		IEnumerable<(int Copy, TextChange Change)> changes)
+	{
+		var regions = new List<(TextSpan Span, List<(int Copy, TextChange Change)> Members)>();
+
+		foreach (var change in changes.OrderBy(change => change.Change.Span.Start).ThenBy(change => change.Change.Span.End))
+		{
+			var span = change.Change.Span;
+
+			if (regions.Count > 0)
+			{
+				var (region, members) = regions[^1];
+				var insertionAtEnd = members.Any(member => member.Change.Span.IsEmpty && member.Change.Span.Start == region.End);
+				var meets = span.Start < region.End || (span.Start == region.End && (span.IsEmpty || insertionAtEnd));
+
+				if (meets)
+				{
+					members.Add(change);
+					regions[^1] = (TextSpan.FromBounds(region.Start, Math.Max(region.End, span.End)), members);
+					continue;
+				}
+			}
+
+			regions.Add((span, [change]));
+		}
+
+		return regions;
+	}
+
+	/// <summary>
+	/// The text <paramref name="changes"/>, all inside <paramref name="region"/> and none overlapping, turn the
+	/// region of <paramref name="original"/> into.
+	/// </summary>
+	private static string Applied(SourceText original, TextSpan region, IEnumerable<TextChange> changes)
+	{
+		var text = new StringBuilder();
+		var at = region.Start;
+
+		foreach (var change in changes.OrderBy(change => change.Span.Start).ThenBy(change => change.Span.End))
+		{
+			text.Append(original.ToString(TextSpan.FromBounds(at, change.Span.Start))).Append(change.NewText);
+			at = change.Span.End;
+		}
+
+		return text.Append(original.ToString(TextSpan.FromBounds(at, region.End))).ToString();
 	}
 
 	/// <summary>The type a candidate is: an attribute's name binds to its constructor, a name anywhere else to the type.</summary>
@@ -491,20 +560,26 @@ public static class RenameService
 	/// <summary>
 	/// The errors the rename brings into the projects it changed, each as <c>file:line:column: id: message</c>: in each
 	/// project's declarations, where a new name that clashes with another in its scope is reported (<c>CS0101</c>,
-	/// <c>CS0102</c>), and in every file the rename changed, where a use that now binds to something else, or to two
-	/// things, is. A warning that the new name hides an inherited member counts too, since hiding one changes what a
-	/// call binds to.
+	/// <c>CS0102</c>), and in every file the rename changed, where a use that no longer binds is. A warning that the
+	/// new name hides an inherited member counts too, since hiding one changes what a call binds to.
 	/// <para>
 	/// Found by compiling before and after, because the renamed solution carries nothing that says so: Roslyn's renamer
 	/// works out which conflicts it could not resolve and returns the solution anyway, and neither the conflicts nor an
 	/// annotation marking them reaches the public API, so a scan of the result finds none even for a type renamed to a
-	/// name its namespace already holds. An error already there is matched by where it moved to, or by its message with
-	/// both names taken out, since a message naming the type names it by whichever name it has.
+	/// name its namespace already holds.
 	/// </para>
 	/// <para>
-	/// A file the rename did not change can be broken by it too -- a type it imports under the new name from elsewhere
-	/// becomes ambiguous -- and only compiling every project that can see the type would show it. That is a build of
-	/// most of a solution twice over for one rename, so it is left to <c>rose_diagnostics</c>.
+	/// An error still where an error of the same id was is the same error, whatever its message now names: see
+	/// <see cref="WithoutErrorsStillInPlace"/>. One on a line the rename rewrote is matched by its message with both
+	/// names taken out, since a message naming the type names it by whichever name it has. Positions are followed
+	/// through the rename's own text changes, and only in files that had an error to follow.
+	/// </para>
+	/// <para>
+	/// What compiles is not checked: a use that binds to another symbol of the new name and still compiles is not an
+	/// error, and only comparing what every use bound to before and after would find it. Nor is a method body in a file
+	/// the rename did not change -- where an import that brings in a type of the new name from elsewhere makes a use
+	/// ambiguous -- since that is most of a solution compiled twice over for one rename, and is left to
+	/// <c>rose_diagnostics</c>.
 	/// </para>
 	/// </summary>
 	private static async Task<IReadOnlyList<string>> FindConflictsAsync(
@@ -553,8 +628,10 @@ public static class RenameService
 			}
 		}
 
-		var movement = await TextMovement.BetweenAsync(before, after, cancellationToken);
-		var (introduced, _) = DiagnosticDelta.Compare(was, now, movement);
+		var followed = was.Select(entry => entry.FilePath).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var movement = await TextMovement.OfChangesAsync(before, after, followed, cancellationToken);
+		var (wasLeft, nowLeft) = WithoutErrorsStillInPlace(was, now, movement);
+		var (introduced, _) = DiagnosticDelta.Compare(wasLeft, nowLeft, movement);
 
 		return
 		[
@@ -562,6 +639,50 @@ public static class RenameService
 				.Select(entry => $"{entry.FilePath}:{entry.Line}:{entry.Column}: {entry.Id}: {messages[entry]}")
 				.Distinct(StringComparer.Ordinal),
 		];
+	}
+
+	/// <summary>
+	/// <paramref name="was"/> and <paramref name="now"/> without the errors that stayed where they were: each error
+	/// after the rename at the place an error of the same id moved to, paired with that one.
+	/// <para>
+	/// Paired whatever the two messages say, because a rename changes what a message names without bringing the error
+	/// in. An ambiguity between three types, one of them renamed away, is an ambiguity between the other two: its message
+	/// names a different pair, and it was an error before the rename as much as after.
+	/// </para>
+	/// </summary>
+	private static (List<DiagnosticEntry> Was, List<DiagnosticEntry> Now) WithoutErrorsStillInPlace(
+		IReadOnlyList<DiagnosticEntry> was,
+		IReadOnlyList<DiagnosticEntry> now,
+		TextMovement movement)
+	{
+		var places = new Dictionary<string, Queue<DiagnosticEntry>>(StringComparer.Ordinal);
+
+		foreach (var entry in was)
+		{
+			if (movement.Map(entry.FilePath, entry.Line, entry.Column) is not { } moved) continue;
+
+			var place = Place(entry, moved.Line, moved.Column);
+			if (!places.TryGetValue(place, out var queue)) places[place] = queue = new Queue<DiagnosticEntry>();
+
+			queue.Enqueue(entry);
+		}
+
+		var stayed = new HashSet<DiagnosticEntry>(ReferenceEqualityComparer.Instance);
+		var arrived = new List<DiagnosticEntry>();
+
+		foreach (var entry in now)
+		{
+			var wasThere = places.TryGetValue(Place(entry, entry.Line, entry.Column), out var queue)
+				&& queue.TryDequeue(out var same)
+				&& stayed.Add(same);
+
+			if (!wasThere) arrived.Add(entry);
+		}
+
+		return ([.. was.Where(entry => !stayed.Contains(entry))], arrived);
+
+		static string Place(DiagnosticEntry entry, int line, int column) =>
+			$"{entry.Id}|{entry.Project}|{entry.FilePath}|{line}:{column}";
 	}
 
 	/// <summary>

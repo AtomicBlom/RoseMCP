@@ -59,6 +59,50 @@ public sealed class TextMovement
 	}
 
 	/// <summary>
+	/// The movement <paramref name="changes"/> to <paramref name="before"/> caused, read off the changes rather than
+	/// diffed. See <see cref="LineMap(SourceText, IEnumerable{TextChange})"/>.
+	/// </summary>
+	public static TextMovement Of(string path, SourceText before, IEnumerable<TextChange> changes) =>
+		new(new(StringComparer.OrdinalIgnoreCase) { [path] = LineMap(before, changes) });
+
+	/// <summary>
+	/// The movement each changed document in <paramref name="paths"/> went through, read off the text changes Roslyn
+	/// reports for it rather than diffed.
+	/// <para>
+	/// For an edit that changes a few names across a long file, as a rename does, the diff compares every line between
+	/// the first change and the last with every other: for a file changed near both ends, a table the square of its
+	/// length. The changes cost one pass over the file. Only a file a position will be asked about is followed, and only
+	/// once however many projects compile it.
+	/// </para>
+	/// </summary>
+	public static async Task<TextMovement> OfChangesAsync(
+		Solution before,
+		Solution after,
+		IReadOnlySet<string> paths,
+		CancellationToken cancellationToken)
+	{
+		var files = new Dictionary<string, int?[]>(StringComparer.OrdinalIgnoreCase);
+		if (paths.Count == 0) return new TextMovement(files);
+
+		foreach (var project in after.GetChanges(before).GetProjectChanges())
+		{
+			foreach (var id in project.GetChangedDocuments())
+			{
+				var was = before.GetDocument(id);
+				var now = after.GetDocument(id);
+				if (was?.FilePath is not { Length: > 0 } path || now is null || files.ContainsKey(path)) continue;
+				if (!paths.Contains(path)) continue;
+
+				files[path] = LineMap(
+					await was.GetTextAsync(cancellationToken),
+					await now.GetTextChangesAsync(was, cancellationToken));
+			}
+		}
+
+		return new TextMovement(files);
+	}
+
+	/// <summary>
 	/// Where a 1-based line and column in <paramref name="path"/> now are, or null when the edit rewrote
 	/// that line.
 	/// </summary>
@@ -134,6 +178,46 @@ public sealed class TextMovement
 			{
 				y++;
 			}
+		}
+
+		return map;
+	}
+
+	/// <summary>
+	/// For each line of <paramref name="before"/>, the index it has once <paramref name="changes"/> are made, or null
+	/// when one of them reached it.
+	/// <para>
+	/// Every line a change starts or ends on counts as reached, even where the change only put whole lines in front of
+	/// it: the answer is sometimes missing but never wrong, and a missing one falls back to matching on everything but
+	/// position. The changes must not overlap, and Roslyn's for one document never do.
+	/// </para>
+	/// </summary>
+	internal static int?[] LineMap(SourceText before, IEnumerable<TextChange> changes)
+	{
+		var lines = before.Lines;
+		var map = new int?[lines.Count];
+		var next = 0;
+		var shift = 0;
+
+		foreach (var change in changes.OrderBy(change => change.Span.Start))
+		{
+			var first = lines.GetLineFromPosition(change.Span.Start).LineNumber;
+			var last = lines.GetLineFromPosition(change.Span.End).LineNumber;
+
+			while (next < first)
+			{
+				map[next] = next + shift;
+				next++;
+			}
+
+			next = Math.Max(next, last + 1);
+			shift += SourceText.From(change.NewText ?? "").Lines.Count - 1 - (last - first);
+		}
+
+		while (next < map.Length)
+		{
+			map[next] = next + shift;
+			next++;
 		}
 
 		return map;

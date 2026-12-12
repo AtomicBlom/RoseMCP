@@ -154,6 +154,7 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldBe([$"{rulesPath}:7:16 (System.Threading.Lock)", $"{rulesPath}:7:35 (System.Threading.Lock)"]);
 		result.AmbiguousUsesLeft.ShouldBeEmpty();
+		result.Conflicts.ShouldBeEmpty();
 		result.Notices.ShouldContain(notice => notice.Contains("CS0104", StringComparison.Ordinal));
 
 		var rules = await File.ReadAllTextAsync(rulesPath, cancellation);
@@ -169,7 +170,8 @@ public sealed class RenameTests
 	/// a framework older than the type the ambiguity is with, it sees no ambiguity at all, so the uses are found in
 	/// the framework that has them -- every copy of each file the symbol is declared in -- and named once. Code inside
 	/// an <c>#if</c> only the newer framework compiles is renamed in that framework's copy alone, and every copy
-	/// still ends with the text that is written.
+	/// still ends with the text that is written. The two frameworks change the shared lines the same way, one through
+	/// the renamer and one through the ambiguity, so the result says nothing of a disagreement.
 	/// </summary>
 	[Test]
 	public async Task Takes_the_ambiguous_uses_of_every_framework_a_project_targets()
@@ -187,6 +189,8 @@ public sealed class RenameTests
 		result.AmbiguousUses.ShouldContain($"{rulesPath}:10:16 (System.Threading.Lock)");
 		result.AmbiguousUses.ShouldContain($"{rulesPath}:10:36 (System.Threading.Lock)");
 		result.AmbiguousUses.ShouldBeUnique();
+		result.Conflicts.ShouldBeEmpty();
+		result.Notices.ShouldNotContain(notice => notice.Contains("differently", StringComparison.Ordinal));
 
 		var rules = await File.ReadAllTextAsync(rulesPath, cancellation);
 		rules.ShouldContain("public static DoorLock Make() => new DoorLock(3);", Case.Sensitive);
@@ -221,6 +225,7 @@ public sealed class RenameTests
 		var result = await RenameNamedAsync(session, "Library.Entities.Lock", "DoorLock");
 
 		result.AmbiguousUses.ShouldContain($"{doorsPath}:7:29 (System.Threading.Lock)");
+		result.Conflicts.ShouldBeEmpty();
 
 		var doors = await File.ReadAllTextAsync(doorsPath, cancellation);
 		doors.ShouldContain("public static int Strength(DoorLock fitted) => fitted.Strength;", Case.Sensitive);
@@ -252,6 +257,7 @@ public sealed class RenameTests
 		var result = await RenameNamedAsync(session, "Library.Entities.Lock", "DoorLock");
 
 		result.AmbiguousUses.ShouldBe([$"{rulesPath}:7:57 (System.Threading.Lock)"]);
+		result.Conflicts.ShouldBeEmpty();
 
 		var rules = await File.ReadAllTextAsync(rulesPath, cancellation);
 		rules.ShouldContain("public static Library.Entities.DoorLock Qualified() => new DoorLock(1);", Case.Sensitive);
@@ -284,6 +290,7 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldBeEmpty();
 		result.AmbiguousUsesLeft.ShouldBeEmpty();
+		result.Conflicts.ShouldBeEmpty();
 
 		var doors = await File.ReadAllTextAsync(doorsPath, cancellation);
 		doors.ShouldContain("public interface IFront\r\n{\r\n\tint Breadth { get; }", Case.Sensitive);
@@ -313,13 +320,15 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldBeEmpty();
 		result.AmbiguousUsesLeft.ShouldBeEmpty();
+		result.Conflicts.ShouldBeEmpty();
 
 		(await File.ReadAllTextAsync(vaultsPath, cancellation)).ShouldBe(vaults);
 	}
 
 	/// <summary>
 	/// Where the other candidate is the solution's own type rather than one a framework brought in later, nothing says
-	/// which of the two a use was written against, so renaming it would be a guess. It is listed, not renamed.
+	/// which of the two a use was written against, so renaming it would be a guess. It is listed, not renamed. It was
+	/// an error before the rename and is one after, between a different pair of types, so it is not a conflict.
 	/// </summary>
 	[Test]
 	public async Task Lists_without_renaming_a_use_whose_other_candidate_the_solution_declares()
@@ -341,6 +350,7 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldBeEmpty();
 		result.AmbiguousUsesLeft.ShouldBe([$"{strongroomPath}:8:16 (Library.Vaults.Lock, System.Threading.Lock)"]);
+		result.Conflicts.ShouldBeEmpty();
 		result.Notices.ShouldContain(notice => notice.Contains("ambiguousUsesLeft", StringComparison.Ordinal));
 
 		(await File.ReadAllTextAsync(strongroomPath, cancellation)).ShouldBe(strongroom);
@@ -368,6 +378,7 @@ public sealed class RenameTests
 
 		result.Applied.ShouldBeFalse();
 		result.AmbiguousUses.Count.ShouldBe(2);
+		result.Conflicts.ShouldBeEmpty();
 		result.Diff.ShouldNotBeNull().ShouldContain("+\tpublic static DoorLock Make() => new DoorLock(3);", Case.Sensitive);
 
 		var notice = result.Notices.Single(notice => notice.Contains("CS0104", StringComparison.Ordinal));
@@ -404,6 +415,7 @@ public sealed class RenameTests
 		var result = await RenameNamedAsync(session, "Library.Entities.FlagsAttribute", "BitsAttribute");
 
 		result.AmbiguousUses.ShouldBe([$"{doorsPath}:5:2 (System.FlagsAttribute)"]);
+		result.Conflicts.ShouldBeEmpty();
 
 		var doors = await File.ReadAllTextAsync(doorsPath, cancellation);
 		doors.ShouldContain("[Bits]", Case.Sensitive);
@@ -443,11 +455,11 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldBeEmpty();
 		result.AmbiguousUsesLeft.ShouldBe([$"{strongroomPath}:6:33 (Library.Vaults.Lock, System.Threading.Lock)"]);
+		result.Conflicts.ShouldBeEmpty();
 
 		(await File.ReadAllTextAsync(rulesPath, cancellation)).ShouldContain("<see cref=\"DoorLock\"/>", Case.Sensitive);
 		(await File.ReadAllTextAsync(strongroomPath, cancellation)).ShouldBe(strongroom);
 	}
-
 
 	/// <summary>
 	/// A new name that clashes with a type already in the namespace is a rename the compiler refuses (<c>CS0101</c>),

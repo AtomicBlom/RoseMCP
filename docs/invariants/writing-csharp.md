@@ -43,9 +43,8 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
   them as the file's `normalised`, on the same entry as the lines it changed, rather than the
   alternatives: a whole-file hunk nobody can read, or inventing a hunk header that is not a patch.
 - **A write names every line it changed that nothing it was asked to do reaches.** Layout the
-  formatter has no rule about is layout nothing checks. A body reflowed by an insertion, a value
-  pulled up onto its declaration's line, a comment dropped from between two matched statements: each
-  compiles, passes `dotnet format` and reports success. A caller who can find any of it only by
+  formatter has no rule about is layout nothing checks. A body reflowed by an insertion, or a value
+  pulled up onto its declaration's line: each compiles, passes `dotnet format` and reports success. A caller who can find any of it only by
   reading the file back has no reason left to use a tool rather than a text edit. So
   `EditPipeline.WriteAsync` takes an `Asked`, the spans of each file as it was that the request
   reaches. `Overreach` diffs the lines and names every one that changed outside those spans, first
@@ -65,6 +64,11 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
   trailing whitespace trimmed where the file asks for it, and only the caller reading the lines can
   tell that from a reflow. It says nothing about what happens inside the spans: a replacement
   written at the wrong depth is still the replacement the caller asked for.
+- **An anchored find never takes a comment it did not match.** The splice runs from the first token
+  matched to the last, so a comment or directive between them goes with it, and find cannot have
+  asked for that: matching is on the tokens. `BodyEdit.Anchored` refuses such a match before anything
+  is written, naming what it would drop, unless the replacement carries it. Naming it afterwards, as
+  overreach, leaves the comment to be retyped from memory.
 - **`rose_format` says what it checked, never that a file is formatted.** It applies Roslyn's
   formatter and the whitespace pass, which is what `dotnet format`'s whitespace check, IDE0055,
   applies, so a clean result means that check will pass the file, not that a reviewer will. It

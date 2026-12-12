@@ -56,6 +56,57 @@ public sealed class BodyEditTests
 	}
 
 	/// <summary>
+	/// The body's own comment between two statements an anchor matches is trivia the matching passes over, and the
+	/// splice from the first token to the last takes it too. Nothing in find mentions it and the replacement does not
+	/// carry it, so writing would lose it without a word; refused before anything is written instead.
+	/// </summary>
+	[Test]
+	[Arguments("{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}", "// Why x starts at one.")]
+	[Arguments("{\n\tvar x = 1; /* one */\n\treturn x;\n}", "/* one */")]
+	[Arguments("{\n\tvar x = 1;\n#region Tail\n\treturn x;\n#endregion\n}", "#region Tail")]
+	public void Refuses_a_match_that_would_drop_the_bodys_own_comment(string body, string kept)
+	{
+		var error = Should.Throw<ArgumentException>(
+			() => BodyEdit.Anchored(body, "var x = 1;\nreturn x;", "return 2;")).ShouldBeOfType<ArgumentException>();
+
+		error.Message.ShouldContain(kept, Case.Sensitive);
+		error.Message.ShouldContain("drop it", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A replacement that carries the comment has put it where it belongs, laid out however it likes, so nothing is
+	/// lost and the edit goes ahead.
+	/// </summary>
+	[Test]
+	public void Takes_a_match_whose_replacement_carries_the_comment_it_spans()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\tvar x = 1;\n\t// Why x starts at one.\n\treturn x;\n}",
+			"var x = 1;\nreturn x;",
+			"var x = 2;\n//   Why x starts at one.\nreturn x;");
+
+		body.ShouldContain("Why x starts at one.", Case.Sensitive);
+		body.ShouldContain("var x = 2;", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// Only what lies between the first token matched and the last goes with the splice. A comment above the match or
+	/// after its last token stays where it is, so it is no reason to refuse.
+	/// </summary>
+	[Test]
+	public void Takes_a_match_with_comments_only_around_it()
+	{
+		var body = BodyEdit.Anchored(
+			"{\n\t// Above.\n\tvar x = 1;\n\treturn x; // After.\n}",
+			"var x = 1;\nreturn x;",
+			"return 2;");
+
+		body.ShouldContain("// Above.", Case.Sensitive);
+		body.ShouldContain("// After.", Case.Sensitive);
+		body.ShouldContain("return 2;", Case.Sensitive);
+	}
+
+	/// <summary>
 	/// A replacement whose continuation lines were written for the destination gets the destination's
 	/// indentation put on top of them, twice over. The first line of a spliced fragment is written
 	/// flush, because the splice point already carries the indentation of the line it lands on -- so

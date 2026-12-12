@@ -137,6 +137,19 @@ public static class BodyEdit
 		// a comment there is trivia the matching could not see, and the caller did not ask to change it.
 		foreach (var token in present.Skip(at).Take(wanted.Count)) matched?.Invoke(token.Span);
 
+		// The splice runs from the first token matched to the last, so trivia between them goes with it. A
+		// comment or directive there was never in find, and losing it is a change nobody asked for that
+		// nothing about the result shows until someone reads the file. Refused before anything is written,
+		// unless the replacement carries it, which is the caller putting it where it belongs.
+		if (Dropped(body, start, end, replace) is { } dropped)
+		{
+			throw new ArgumentException(
+				$"find spans '{dropped}', which sits between the code it matches. Matching is on the tokens, so "
+					+ "that is not part of find, and the replacement would drop it. Write it into replace where it "
+					+ "belongs, narrow find to the code on one side of it, or pass includeTrivia to match the text "
+					+ "with it in.");
+		}
+
 		var placed = Given(Placed(replace, IndentOf(body, start), mixed), lineEnding ?? Whitespace.EndingOf(body), out var changed);
 		var spliced = string.Concat(body.AsSpan(0, start), placed, body.AsSpan(end));
 
@@ -718,6 +731,29 @@ public static class BodyEdit
 			.Where(MemberSyntax.IsComment)
 			.Select(trivia => First(trivia.ToString()))
 			.FirstOrDefault();
+
+	/// <summary>
+	/// The first comment or directive lying wholly between <paramref name="start"/> and <paramref name="end"/> of
+	/// <paramref name="body"/> that <paramref name="replace"/> does not carry, as its first line, or null where there
+	/// is none. Compared without whitespace, since the replacement is laid out afresh and a comment it carries need
+	/// not keep the indentation or line breaks it had.
+	/// </summary>
+	private static string? Dropped(string body, int start, int end, string replace)
+	{
+		var carried = Squeezed(replace);
+
+		return SyntaxFactory.ParseTokens(body)
+			.SelectMany(token => token.LeadingTrivia.Concat(token.TrailingTrivia))
+			.Where(trivia => trivia.SpanStart >= start && trivia.Span.End <= end)
+			.Where(trivia => MemberSyntax.IsComment(trivia) || trivia.IsDirective)
+			.Select(trivia => trivia.ToString())
+			.Where(text => !carried.Contains(Squeezed(text), StringComparison.Ordinal))
+			.Select(First)
+			.FirstOrDefault();
+	}
+
+	/// <summary>The text with every whitespace character taken out.</summary>
+	private static string Squeezed(string text) => string.Concat(text.Where(character => !char.IsWhiteSpace(character)));
 
 	/// <summary>
 	/// The replacement laid out for where it lands: the baseline the caller wrote it at taken off

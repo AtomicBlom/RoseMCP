@@ -41,6 +41,10 @@ public sealed record XamlStubReport
 	/// How many of <see cref="UnstubbedClasses"/> the project's own source declares, which is the code-behind that
 	/// reports false errors where nothing stands in for the markup compiler. Zero where the markup is not this
 	/// project's to build, and then no dialect is missing. Filled in by the worker, from the compilation.
+	/// <para>
+	/// Null where nobody worked it out, and then the warning stands. A count that defaulted to zero would turn the
+	/// warning off for every report built by a path that never asked, without anyone having decided it should.
+	/// </para>
 	/// </summary>
-	public int CodeBehindCount { get; init; }
+	public int? CodeBehindCount { get; init; }
 }

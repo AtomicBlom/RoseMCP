@@ -130,6 +130,24 @@ public sealed class WorkspaceHealthShapeTests
 		reason.Projects.ShouldBe(["Db.Legacy"]);
 	}
 
+	/// <summary>
+	/// A code-behind count nobody worked out is not a count of none. A report built by a path that never asked keeps the
+	/// warning, as a project whose code-behind was counted does, rather than having it turned off by a default.
+	/// </summary>
+	[Test]
+	public void A_code_behind_count_nobody_worked_out_keeps_the_dialect_reason()
+	{
+		var reasons = XamlHealth(
+		[
+			new XamlProjectReport("Db.Legacy", Xaml(dialect: null, markupFiles: 4, codeBehind: null)),
+			new XamlProjectReport("Db.Views", Xaml(dialect: null, markupFiles: 2, codeBehind: 2)),
+		]).ToArray();
+
+		var reason = reasons.ShouldHaveSingleItem();
+		reason.Kind.ShouldBe(ReasonKinds.XamlNoDialect);
+		reason.Projects.ShouldBe(["Db.Legacy", "Db.Views"]);
+	}
+
 	/// <summary>Two reasons of one kind and project are still told apart, since an id is what a caller sends back.</summary>
 	[Test]
 	public void Ids_are_unique_in_one_answer()
@@ -224,6 +242,6 @@ public sealed class WorkspaceHealthShapeTests
 			UnresolvedTypes = unresolved ?? [],
 			Skipped = [],
 			CompiledInWorkspaceBy = compiledBy,
-			CodeBehindCount = codeBehind ?? markupFiles,
+			CodeBehindCount = codeBehind,
 		};
 }

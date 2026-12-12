@@ -144,6 +144,8 @@ public sealed class WorkspaceHealthShapeTests
 			(ReasonKinds.Unrestored, HealthEffect.MayAffectSomeProjects, "Legacy"),
 		]);
 		report.Health[1].Line.ShouldBe("Besides the 1 project whose own restore failed, 1 project has no restore output: Legacy.csproj.");
+		report.DegradedReasons[1].ShouldContain("restore.reason says why they were not restored on their own.", Case.Sensitive);
+		report.DegradedReasons[1].ShouldNotContain("non-SDK", Case.Sensitive, "a project the budget did not reach names an SDK");
 	}
 
 	/// <summary>

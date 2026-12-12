@@ -248,12 +248,16 @@ Read before adding a tool, adding a field to a result, or changing an error path
   project with no restore output keeps the unrestored reason. Each runs as the solution's restore
   would run it, from the solution's folder and with `SolutionDir` and its siblings set: a
   `Directory.Build.props` built on `$(SolutionDir)` fails every project restored without them, and
-  the folder decides which `global.json` picks the SDK. A failure no project accounts for -- a package
-  source that cannot be reached (`NU1301`), or the solution file's own error -- fails every project
-  alike, so the pass is not tried and it stays the solution's reason. A project that cannot restore
-  fails the solution's restore on every load, so the pass is bounded: it passes over projects naming
-  no SDK, which `dotnet restore` writes nothing for, stops at a time budget, and counts a restore that
-  times out as that project's failure.
+  the folder decides which `global.json` picks the SDK; a `;` or `,` in the solution's path is
+  escaped, since MSBuild's command line splits values on both. A failure no project accounts for -- a
+  package source that cannot be reached (`NU1301`), the solution file's own error, or no error line at
+  all -- fails every project alike, so the pass is not tried and it stays the solution's reason; so
+  does a project opened as the solution, which has no other restore to run. A project that cannot
+  restore fails the solution's restore on every load, so the pass is bounded: it passes over projects
+  `dotnet restore` writes nothing for (naming no SDK and no `PackageReference`) and stops at a time
+  budget. The budget must not pick the culprit, so the projects the errors name go first, the first
+  project tried has a restore's whole timeout, a restore the budget stops is not reached rather than
+  failed, and a restore that leaves any project unreached is no success.
 - **A fixer that declines is the same as no fixer.** `rose_list_code_fixes` dropped a diagnostic
   whose providers offered nothing from `fixes` and from `unfixableIds` both, so it disappeared from
   the answer entirely -- which is exactly what the second list exists to prevent. CS0103 is what

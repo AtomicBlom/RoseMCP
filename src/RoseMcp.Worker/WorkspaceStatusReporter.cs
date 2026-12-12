@@ -624,6 +624,12 @@ public static partial class WorkspaceStatusReporter
 	/// no restore output, which that reason does not; where it blocks the whole solution, it covers them already
 	/// and this is not asked.
 	/// </para>
+	/// <para>
+	/// Why they have none is said only where it is known. Beside projects whose own restore failed, the rest were
+	/// passed over for a reason <c>restore.reason</c> gives -- the budget ran out, or restore writes nothing for
+	/// them -- so it is pointed to rather than guessed at; otherwise restore exited 0 or never ran, and a project it
+	/// does not understand is the usual cause.
+	/// </para>
 	/// </summary>
 	public static string? UnrestoredReason(RestoreReport? restore)
 	{
@@ -636,14 +642,15 @@ public static partial class WorkspaceStatusReporter
 			_ => "Restore reported success, but",
 		};
 
-		var tried = restore.Failed.Count > 0 ? " restore.reason says which were not restored on their own, and why." : string.Empty;
+		var cause = restore.Failed.Count > 0
+			? " restore.reason says why they were not restored on their own."
+			: " 'dotnet restore' passes over projects it does not understand -- non-SDK csproj, which is every UWP one -- "
+				+ "and exits 0 regardless; restore those with MSBuild.";
 
 		return $"{lead} {Count(unrestored.Count, "project has", "projects have")} no restore output: "
 			+ $"{Name(unrestored)}. Their package references resolve to nothing, so the types, analyzers and "
 			+ "generators those packages carry are all absent, and the errors that follow describe everything "
-			+ "except the cause. 'dotnet restore' passes over projects it does not understand -- non-SDK csproj, "
-			+ "which is every UWP one -- and exits 0 regardless; restore those with MSBuild."
-			+ $"{tried} restore.unrestored lists them.";
+			+ $"except the cause.{cause} restore.unrestored lists them.";
 	}
 
 	/// <summary>

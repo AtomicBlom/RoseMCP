@@ -43,15 +43,18 @@ public sealed record RestoreReport
 	/// A solution's restore stops at the first project it cannot take -- one targeting a platform whose workload is
 	/// not installed fails it with <c>NETSDK1147</c> -- and leaves every other project behind it unrestored, though
 	/// each restores on its own. So when the solution's restore fails, each project it left stale, and each one its
-	/// errors name, is restored on its own, and only those that fail that too are listed here. A project naming no
-	/// SDK is not tried unless an error names it, and the pass stops trying at a time budget; <see cref="Reason"/>
-	/// says which those were, and any of them with no restore output is in <see cref="Unrestored"/> rather than here.
+	/// errors name, is restored on its own, the named ones first, and only those that fail that too are listed here.
+	/// A project <c>dotnet restore</c> writes nothing for -- naming no SDK and no <c>PackageReference</c> -- is not
+	/// tried unless an error names it, and the pass stops at a time budget, a restore the budget stops being not
+	/// reached rather than failed; <see cref="Reason"/> says which those were, and any of them with no restore output
+	/// is in <see cref="Unrestored"/> rather than here.
 	/// </para>
 	/// <para>
 	/// Empty where the solution's restore succeeded, where every project tried then restored on its own (and
-	/// <see cref="Succeeded"/> is true), and where the solution's restore failed on something no project accounts
-	/// for -- a package source that could not be reached, or an error in the solution file itself -- since then the
-	/// failure belongs to the solution rather than to any project in it.
+	/// <see cref="Succeeded"/> is true unless the budget left one unreached), and where the solution's restore failed
+	/// on something no project accounts for -- a package source that could not be reached, an error in the solution
+	/// file itself, or no error line at all -- or was a project's own restore, since then the failure belongs to the
+	/// solution rather than to any project in it.
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<string> Failed { get; init; } = [];

@@ -86,7 +86,7 @@ public sealed class RestoreEachTests : IDisposable
 	}
 
 	/// <summary>
-	/// <c>dotnet restore</c> passes over a project naming no SDK and writes it nothing, so restoring one on its own
+	/// <c>dotnet restore</c> passes over a project naming no SDK and taking no PackageReference, writing it nothing, so restoring one on its own
 	/// costs a restore on every load and changes nothing. It is not tried, the reason says so, and it stays
 	/// unrestored for the unrestored reason to cover.
 	/// </summary>
@@ -102,7 +102,7 @@ public sealed class RestoreEachTests : IDisposable
 		script.Commands.Select(command => command.Target).ShouldBe([Solution, core]);
 		report.Succeeded.ShouldBe(true);
 		report.Unrestored.ShouldBe(["Legacy.csproj"]);
-		report.Reason.ShouldContain("naming no SDK was not restored on its own", Case.Sensitive);
+		report.Reason.ShouldContain("naming no SDK and no PackageReference was not restored on its own", Case.Sensitive);
 	}
 
 	/// <summary>
@@ -179,31 +179,203 @@ public sealed class RestoreEachTests : IDisposable
 		script.Commands.Select(command => command.Target).ShouldBe([Solution, mobile]);
 		report.Failed.ShouldBe(["Mobile.csproj"]);
 		report.Unrestored.ShouldBe(["Mobile.csproj", "Core.csproj"]);
-		report.Reason.ShouldContain("not tried within", Case.Sensitive);
+		report.Reason.ShouldContain("not restored within the 180 seconds", Case.Sensitive);
 		report.Reason.ShouldContain("Core.csproj", Case.Sensitive);
 	}
 
 	/// <summary>
+	/// The projects the solution's errors name are tried before the ones it only left stale. One of them broke the
+	/// restore; tried in solution order, a slow project ahead of it can spend the budget, and the restore then
+	/// blames the slow one while the cause is never tried.
+	/// </summary>
+	[Test]
+	public async Task The_projects_the_errors_name_are_restored_first(CancellationToken cancellationToken)
+	{
+		var app = Project("App");
+		var mobile = Project("Mobile");
+		var clock = new SteppedClock();
+		var script = new Script(command =>
+		{
+			if (command.Target == Solution) return Failed(Error(mobile, "NETSDK1147"));
+			if (command.Target == mobile) return Takes(clock, command, TimeSpan.FromSeconds(1), () => Failed(Error(mobile, "NETSDK1147")));
+
+			return Takes(clock, command, TimeSpan.FromSeconds(200), () => Restored(command));
+		});
+
+		var report = await Runner(script, clock).EnsureRestoredAsync(Solution, [app, mobile], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([Solution, mobile, app]);
+		report.Failed.ShouldBe(["Mobile.csproj"]);
+		report.Unrestored.ShouldBe(["App.csproj", "Mobile.csproj"]);
+	}
+
+	/// <summary>
+	/// The first project tried has a restore's whole timeout, not the budget: a restore that is slow and works is
+	/// not cut off by a limit meant to bound the projects after it.
+	/// </summary>
+	[Test]
+	public async Task The_first_project_tried_has_a_restores_whole_timeout(CancellationToken cancellationToken)
+	{
+		var mobile = Project("Mobile");
+		var clock = new SteppedClock();
+		var script = new Script(command => command.Target == Solution
+			? Failed(Error(mobile, "NETSDK1147"))
+			: Takes(clock, command, RestoreRunner.EachBudget + TimeSpan.FromSeconds(20), () => Restored(command)));
+
+		var report = await Runner(script, clock).EnsureRestoredAsync(Solution, [mobile], skip: false, cancellationToken);
+
+		report.Succeeded.ShouldBe(true);
+		report.Failed.ShouldBeEmpty();
+		report.Unrestored.ShouldBeEmpty();
+	}
+
+	/// <summary>
+	/// A restore the budget stops is not reached rather than failed: that it had less time than a restore's own
+	/// timeout is no evidence the project cannot restore, and the restore-failed reason would otherwise name it as a
+	/// cause.
+	/// </summary>
+	[Test]
+	public async Task A_restore_the_budget_stops_is_not_reached_rather_than_failed(CancellationToken cancellationToken)
+	{
+		var mobile = Project("Mobile");
+		var core = Project("Core");
+		var clock = new SteppedClock();
+		var script = new Script(command =>
+		{
+			if (command.Target == Solution) return Failed(Error(mobile, "NETSDK1147"));
+			if (command.Target == mobile) return Takes(clock, command, TimeSpan.FromSeconds(1), () => Failed(Error(mobile, "NETSDK1147")));
+
+			return Takes(clock, command, RestoreRunner.EachBudget, () => Restored(command));
+		});
+
+		var report = await Runner(script, clock).EnsureRestoredAsync(Solution, [mobile, core], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([Solution, mobile, core]);
+		report.Failed.ShouldBe(["Mobile.csproj"]);
+		report.Unrestored.ShouldBe(["Mobile.csproj", "Core.csproj"]);
+		report.Output.ShouldNotBeNull().ShouldNotContain("Did not finish", Case.Sensitive);
+		report.Reason.ShouldContain("1 project was not restored within the 180 seconds restoring projects on their own may take: Core.csproj.", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A restore that leaves a project the budget never reached is no success, though every project it reached
+	/// restored: that project's packages are still missing, and the solution's failure still stands for it.
+	/// </summary>
+	[Test]
+	public async Task A_restore_that_leaves_a_project_unreached_did_not_succeed(CancellationToken cancellationToken)
+	{
+		var mobile = Project("Mobile");
+		var core = Project("Core");
+		var clock = new SteppedClock();
+		var script = new Script(command => command.Target == Solution
+			? Failed(Error(mobile, "NETSDK1147"))
+			: Takes(clock, command, RestoreRunner.EachBudget + TimeSpan.FromSeconds(10), () => Restored(command)));
+
+		var report = await Runner(script, clock).EnsureRestoredAsync(Solution, [mobile, core], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([Solution, mobile]);
+		report.Succeeded.ShouldBe(false);
+		report.Failed.ShouldBeEmpty();
+		report.Unrestored.ShouldBe(["Core.csproj"]);
+	}
+
+	/// <summary>
+	/// A project naming no SDK is still restored by <c>dotnet restore</c> where it takes packages by
+	/// <c>PackageReference</c>, so one the solution's restore left stale is tried like any other.
+	/// </summary>
+	[Test]
+	public async Task A_project_naming_no_sdk_that_takes_packages_is_restored_on_its_own(CancellationToken cancellationToken)
+	{
+		var legacy = Project("Legacy", sdk: false, packages: true);
+		var core = Project("Core");
+		var script = new Script(command => command.Target == Solution ? Failed(Error(core, "NU1101")) : Restored(command));
+
+		var report = await Runner(script).EnsureRestoredAsync(Solution, [legacy, core], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([Solution, core, legacy]);
+		report.Succeeded.ShouldBe(true);
+		report.Reason.ShouldNotContain("naming no SDK", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A project opened in place of a solution was the restore that failed, so there is no other restore to run on
+	/// its own -- and running it again with solution properties pointing at the project's own folder would restore it
+	/// as no load does.
+	/// </summary>
+	[Test]
+	public async Task A_project_opened_as_the_solution_restores_nothing_on_its_own(CancellationToken cancellationToken)
+	{
+		var mobile = Project("Mobile");
+		var script = new Script(_ => Failed(Error(mobile, "NETSDK1147")));
+
+		var report = await new RestoreRunner(NullLogger<RestoreRunner>.Instance, script.RunAsync, RestoreRunner.EachBudget, TimeProvider.System)
+			.EnsureRestoredAsync(mobile, [mobile], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([mobile]);
+		script.Commands.ShouldAllBe(command => !command.Arguments.Any(argument => argument.StartsWith("-p:Solution", StringComparison.Ordinal)));
+		report.Succeeded.ShouldBe(false);
+		report.Reason.ShouldContain("restored a project rather than a solution", Case.Sensitive);
+	}
+
+	/// <summary>
+	/// A solution path holding <c>;</c> or <c>,</c> is passed whole: MSBuild's command line separates values on both,
+	/// so unescaped the property is cut short or refused, and every project's restore fails on it.
+	/// </summary>
+	[Test]
+	public void Solution_properties_keep_a_path_holding_separators_whole()
+	{
+		var solution = Path.Combine(_root.FullName, "a;b,c%d", "Shop.slnx");
+
+		var properties = RestoreRunner.SolutionProperties(solution).ToArray();
+
+		properties.ShouldContain($"-p:SolutionPath={Path.Combine(_root.FullName, "a%3Bb%2Cc%25d", "Shop.slnx")}");
+		properties.ShouldAllBe(property => !property.Contains(';') && !property.Contains(','));
+	}
+
+	/// <summary>
+	/// A solution's restore that failed with no error line at all says that, rather than naming an error no project
+	/// accounts for, which reads as an error that was found.
+	/// </summary>
+	[Test]
+	public async Task A_failure_with_no_error_line_says_so(CancellationToken cancellationToken)
+	{
+		var core = Project("Core");
+		var script = new Script(_ => Failed("Something went wrong before any project was read."));
+
+		var report = await Runner(script).EnsureRestoredAsync(Solution, [core], skip: false, cancellationToken);
+
+		script.Commands.Select(command => command.Target).ShouldBe([Solution]);
+		report.Reason.ShouldContain("has no error line saying what failed", Case.Sensitive);
+		report.Reason.ShouldNotContain("no project accounts for", Case.Sensitive);
+	}
+
+	/// <summary>
 	/// What the projects that failed printed is held under a ceiling, because it travels in every status answer;
-	/// past it the projects left out are named rather than quoted.
+	/// past it the projects left out are named rather than quoted, and that note is under the ceiling too. Tried
+	/// over a spread of output widths, since whether the note would push past it depends on how close the sections
+	/// that fit come to the ceiling.
 	/// </summary>
 	[Test]
 	public async Task What_failed_projects_printed_is_held_under_a_ceiling(CancellationToken cancellationToken)
 	{
 		var projects = Enumerable.Range(1, 40).Select(index => Project($"Mobile{index}")).ToArray();
-		var noise = string.Concat(Enumerable.Repeat($"{new string('x', 200)}\n", 9));
-		var script = new Script(command => command.Target == Solution
-			? Failed(Error(projects[0], "NETSDK1147"))
-			: Failed(noise + Error(command.Target, "NETSDK1147")));
 
-		var report = await Runner(script).EnsureRestoredAsync(Solution, projects, skip: false, cancellationToken);
+		for (var width = 150; width <= 400; width += 5)
+		{
+			var noise = string.Concat(Enumerable.Repeat($"{new string('x', width)}\n", 9));
+			var script = new Script(command => command.Target == Solution
+				? Failed(Error(projects[0], "NETSDK1147"))
+				: Failed(noise + Error(command.Target, "NETSDK1147")));
 
-		report.Failed.Count.ShouldBe(40);
-		var output = report.Output.ShouldNotBeNull();
-		output.Length.ShouldBeLessThan(RestoreRunner.OutputLimit + 200);
-		output.ShouldStartWith("Mobile1.csproj:");
-		output.ShouldContain("Left out to keep this short: ", Case.Sensitive);
-		output.ShouldEndWith(" more.");
+			var report = await Runner(script).EnsureRestoredAsync(Solution, projects, skip: false, cancellationToken);
+
+			report.Failed.Count.ShouldBe(40);
+			var output = report.Output.ShouldNotBeNull();
+			output.Length.ShouldBeLessThanOrEqualTo(RestoreRunner.OutputLimit, $"with lines {width} wide");
+			output.ShouldStartWith("Mobile1.csproj:");
+			output.ShouldContain("Left out to keep this short: ", Case.Sensitive);
+			output.ShouldEndWith(" more.");
+		}
 	}
 
 	/// <summary>
@@ -244,13 +416,17 @@ public sealed class RestoreEachTests : IDisposable
 
 	/// <summary>
 	/// Stages a project, stale unless <paramref name="restored"/>, when it holds an assets file written after the
-	/// project and before the restore starts.
+	/// project and before the restore starts. One naming no SDK takes a package by <c>PackageReference</c> where
+	/// <paramref name="packages"/> says so.
 	/// </summary>
-	private string Project(string name, bool sdk = true, bool restored = false)
+	private string Project(string name, bool sdk = true, bool restored = false, bool packages = false)
 	{
 		var directory = Directory.CreateDirectory(Path.Combine(_root.FullName, name));
 		var path = Path.Combine(directory.FullName, $"{name}.csproj");
-		File.WriteAllText(path, sdk ? "<Project Sdk=\"Microsoft.NET.Sdk\" />" : "<Project ToolsVersion=\"15.0\" />");
+		var legacy = packages
+			? "<Project ToolsVersion=\"15.0\"><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>"
+			: "<Project ToolsVersion=\"15.0\" />";
+		File.WriteAllText(path, sdk ? "<Project Sdk=\"Microsoft.NET.Sdk\" />" : legacy);
 		File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-10));
 
 		if (restored)
@@ -269,6 +445,26 @@ public sealed class RestoreEachTests : IDisposable
 		: $"{project} : error {code}: It cannot be restored.";
 
 	private static (int ExitCode, string Output) Failed(string output) => (1, output);
+
+	/// <summary>
+	/// A restore that takes <paramref name="duration"/> on <paramref name="clock"/>, honouring the command's timeout as
+	/// the real runner does: past it the clock stops there and the restore is stopped, having written nothing.
+	/// </summary>
+	private static (int ExitCode, string Output) Takes(
+		SteppedClock clock,
+		RestoreRunner.Command command,
+		TimeSpan duration,
+		Func<(int ExitCode, string Output)> answer)
+	{
+		if (duration > command.Timeout)
+		{
+			clock.Advance(command.Timeout);
+			throw new OperationCanceledException();
+		}
+
+		clock.Advance(duration);
+		return answer();
+	}
 
 	/// <summary>Writes what a restore that worked would leave, and says it worked.</summary>
 	private static (int ExitCode, string Output) Restored(RestoreRunner.Command command)

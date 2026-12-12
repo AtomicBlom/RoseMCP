@@ -29,9 +29,10 @@ public sealed partial class RestoreRunner
 	/// How long the restores of single projects may take between them, once the solution's restore has failed.
 	/// <para>
 	/// A project that cannot restore fails the solution's restore on every load until somebody fixes it, so
-	/// whatever the pass costs, every load pays. Past this the projects not yet tried stay unrestored and the
-	/// reason names them, which is what the load would have said without the pass, rather than a load that waits
-	/// out one restore per project.
+	/// whatever the pass costs, every load pays. Past this the projects not yet tried stay unrestored, a restore
+	/// still running is stopped, and the reason names them as not reached, which is what the load would have said
+	/// without the pass, rather than a load that waits out one restore per project. The first project tried is not
+	/// held to it, having a restore's own timeout.
 	/// </para>
 	/// </summary>
 	public static readonly TimeSpan EachBudget = TimeSpan.FromMinutes(3);
@@ -133,7 +134,7 @@ public sealed partial class RestoreRunner
 			if (each.Ran)
 			{
 				failed = each.Failed;
-				succeeded = failed.Count == 0;
+				succeeded = failed.Count == 0 && each.NotReached.Count == 0;
 				tail = succeeded ? null : Joined(each.Failures, Tail(output, lines: 10));
 			}
 		}
@@ -173,18 +174,27 @@ public sealed partial class RestoreRunner
 	/// one alone succeeds. Restored one at a time, only the projects that really cannot restore stay unrestored.
 	/// </para>
 	/// <para>
-	/// The projects the solution's errors name are tried as well as the stale ones, because the project that broke
-	/// the solution's restore can hold an assets file from a restore that once worked, newer than its inputs: left
-	/// out, it is never tried, nothing fails, and the restore reads as a success while that project resolves
-	/// packages it can no longer restore. Not tried at all where the solution's errors include one no project
-	/// accounts for -- the solution file's own, or a package source that cannot be reached (<c>NU1301</c>), which
-	/// fails every project alike and would fail each of them again, one timeout at a time.
+	/// The projects the solution's errors name are tried first, and tried though their output looks fresh: one of
+	/// them broke the solution's restore, and it can hold an assets file from a restore that once worked, newer than
+	/// its inputs. Left out, or left behind projects that were only stale, it is never tried, and the restore reads
+	/// as a success or blames a project that did nothing wrong. Not tried at all where the solution's output names
+	/// no project an error was raised in -- the solution file's own error, or none parsed -- or where a package
+	/// source cannot be reached (<c>NU1301</c>), which fails every project alike and would fail each again, one
+	/// timeout at a time; nor where the restore was a project's rather than a solution's, which has no other
+	/// restore to run.
 	/// </para>
 	/// <para>
 	/// One at a time, because each restore also restores the projects it references, and two at once would write
 	/// the same assets files. A project restored since <paramref name="since"/> without a recorded failure came
-	/// with an earlier one and is not restored again. A project naming no SDK is not tried unless an error names
-	/// it: <c>dotnet restore</c> passes over one, so the pass would pay a restore on every load to learn nothing.
+	/// with an earlier one and is not restored again. A project <c>dotnet restore</c> writes nothing for
+	/// (<see cref="RestoreWritesFor"/>) is not tried unless an error names it, since the pass would pay a restore on
+	/// every load to learn nothing.
+	/// </para>
+	/// <para>
+	/// Bounded by <see cref="EachBudget"/>, since a project that cannot restore fails the solution's restore on
+	/// every load. The first project tried has a restore's whole timeout, so a slow restore that works is not cut
+	/// off by a budget meant to bound the ones after it; each later one has what is left. A restore the budget stops
+	/// is not reached rather than failed: it is no evidence the project cannot restore.
 	/// </para>
 	/// </summary>
 	private async Task<EachPass> RestoreEachAsync(
@@ -197,6 +207,11 @@ public sealed partial class RestoreRunner
 		IWorkProgress? progress,
 		CancellationToken cancellationToken)
 	{
+		if (IsProjectPath(Path.GetFullPath(solutionPath)))
+		{
+			return EachPass.NotRun(" It restored a project rather than a solution, so there was no other restore to run on its own.");
+		}
+
 		if (UnreachableSource().IsMatch(solutionOutput))
 		{
 			_logger.LogWarning("dotnet restore could not reach a package source, so no project is restored on its own.");
@@ -205,7 +220,14 @@ public sealed partial class RestoreRunner
 		}
 
 		var errors = SolutionErrors(solutionOutput);
-		if (errors.Count == 0 || errors.Any(error => error.Project is null))
+		if (errors.Count == 0)
+		{
+			_logger.LogWarning("dotnet restore failed with no error line, so no project is restored on its own.");
+
+			return EachPass.NotRun(" Its output has no error line saying what failed, so no project was restored on its own.");
+		}
+
+		if (errors.Any(error => error.Project is null))
 		{
 			_logger.LogWarning("dotnet restore failed on an error no project accounts for, so no project is restored on its own.");
 
@@ -216,54 +238,65 @@ public sealed partial class RestoreRunner
 		var named = errors.Select(error => error.Project!).ToHashSet(comparer);
 		var staleSet = stale.Select(Path.GetFullPath).ToHashSet(comparer);
 
+		var first = new List<string>();
+		var then = new List<string>();
 		var legacy = new List<string>();
-		var candidates = new List<string>();
 		foreach (var project in projectPaths)
 		{
 			var full = Path.GetFullPath(project);
-			var isNamed = named.Contains(full);
-			if (!isNamed && !staleSet.Contains(full)) continue;
-
-			if (isNamed || ProjectItemStyle.FileNamesSdk(project)) candidates.Add(project);
+			if (named.Contains(full)) first.Add(project);
+			else if (!staleSet.Contains(full)) continue;
+			else if (RestoreWritesFor(project)) then.Add(project);
 			else legacy.Add(Path.GetFileName(project));
 		}
 
 		var failed = new List<string>();
 		var failures = new List<(string Name, string Output)>();
 		var notReached = new List<string>();
-		var tried = 0;
+		var attempts = 0;
+		var finished = 0;
 		var started = _time.GetTimestamp();
 
-		foreach (var project in candidates)
+		foreach (var project in first.Concat(then))
 		{
 			if (RestoredSince(project, since)) continue;
 
 			var name = Path.GetFileName(project);
 			var left = _eachBudget - _time.GetElapsedTime(started);
-			if (left <= TimeSpan.Zero)
+			if (attempts > 0 && left <= TimeSpan.Zero)
 			{
 				notReached.Add(name);
 				continue;
 			}
 
-			tried++;
+			var timeout = attempts == 0 || left > Timeout ? Timeout : left;
+			var stoppedByBudget = timeout < Timeout;
+			attempts++;
 			progress?.Report($"Running dotnet restore on {name} alone");
 
-			var command = ProjectCommand(solutionPath, project, build, left < Timeout ? left : Timeout);
+			var command = ProjectCommand(solutionPath, project, build, timeout);
 			int exitCode;
 			string text;
 			try
 			{
 				(exitCode, text) = await _run(command, cancellationToken);
 			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && stoppedByBudget)
+			{
+				_logger.LogWarning("dotnet restore of {Project} on its own was stopped when the budget for restoring projects on their own ran out.", name);
+				notReached.Add(name);
+				continue;
+			}
 			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
 			{
 				_logger.LogWarning("dotnet restore of {Project} on its own did not finish within {Seconds:0} seconds.", name, command.Timeout.TotalSeconds);
+				finished++;
 				failed.Add(name);
 				failures.Add((name, $"Did not finish within {command.Timeout.TotalSeconds:0} seconds, and was stopped."));
 				continue;
 			}
 
+			finished++;
 			if (exitCode == 0) continue;
 
 			if (UnreachableSource().IsMatch(text))
@@ -278,12 +311,16 @@ public sealed partial class RestoreRunner
 			failures.Add((name, Tail(text, lines: 10)));
 		}
 
-		return new EachPass(true, Described(tried, failed, legacy, notReached, named, projectPaths, comparer), failed, failures);
+		return new EachPass(true, Described(finished, failed, legacy, notReached, named, projectPaths, comparer), failed, failures, notReached);
 	}
 
-	/// <summary>What the pass did, as sentences that follow the reason the solution's restore ran.</summary>
+	/// <summary>
+	/// What the pass did, as sentences that follow the reason the solution's restore ran. <c>finished</c> counts the
+	/// projects whose restores ran to an answer, success or failure; a restore the budget stopped is in
+	/// <c>notReached</c> instead.
+	/// </summary>
 	private string Described(
-		int tried,
+		int finished,
 		IReadOnlyList<string> failed,
 		IReadOnlyList<string> legacy,
 		IReadOnlyList<string> notReached,
@@ -292,10 +329,11 @@ public sealed partial class RestoreRunner
 		StringComparer comparer)
 	{
 		var text = new StringBuilder(" The solution's restore failed");
+		var one = finished == 1;
 
-		if (tried == 0) text.Append(", and no project it left stale needed restoring on its own.");
-		else if (failed.Count == 0) text.Append(tried == 1 ? ", so 1 project was restored on its own, and it succeeded." : $", so {tried} projects were restored on their own, and each succeeded.");
-		else text.Append($", so {Plural(tried, "project")} {(tried == 1 ? "was" : "were")} restored on {(tried == 1 ? "its" : "their")} own, and {failed.Count} failed: {string.Join(", ", failed)}.");
+		if (finished == 0) text.Append(", and no project it left stale needed restoring on its own.");
+		else if (failed.Count == 0) text.Append(one ? ", so 1 project was restored on its own, and it succeeded." : $", so {finished} projects were restored on their own, and each succeeded.");
+		else text.Append($", so {Plural(finished, "project")} {(one ? "was" : "were")} restored on {(one ? "its" : "their")} own, and {failed.Count} failed: {string.Join(", ", failed)}.");
 
 		var loaded = projectPaths.Select(Path.GetFullPath).ToHashSet(comparer);
 		var elsewhere = named.Where(project => !loaded.Contains(project)).Select(Path.GetFileName).OfType<string>().ToArray();
@@ -306,13 +344,14 @@ public sealed partial class RestoreRunner
 
 		if (legacy.Count > 0)
 		{
-			text.Append($" {Plural(legacy.Count, "project")} naming no SDK {(legacy.Count == 1 ? "was" : "were")} not restored on {(legacy.Count == 1 ? "its" : "their")} own, "
-				+ $"since dotnet restore passes over such a project: {string.Join(", ", legacy)}.");
+			var single = legacy.Count == 1;
+			text.Append($" {Plural(legacy.Count, "project")} naming no SDK and no PackageReference {(single ? "was" : "were")} not restored on {(single ? "its" : "their")} own, "
+				+ $"since dotnet restore writes nothing for such a project: {string.Join(", ", legacy)}.");
 		}
 
 		if (notReached.Count > 0)
 		{
-			text.Append($" {Plural(notReached.Count, "project")} {(notReached.Count == 1 ? "was" : "were")} not tried within the {_eachBudget.TotalSeconds:0} seconds "
+			text.Append($" {Plural(notReached.Count, "project")} {(notReached.Count == 1 ? "was" : "were")} not restored within the {_eachBudget.TotalSeconds:0} seconds "
 				+ $"restoring projects on their own may take: {string.Join(", ", notReached)}.");
 		}
 
@@ -322,41 +361,82 @@ public sealed partial class RestoreRunner
 	private static string Plural(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
 	/// <summary>
-	/// Each project's failure and the solution's own, under <see cref="OutputLimit"/>. The projects come first,
-	/// since what each failed on is what the reason quotes; a section that does not fit is named instead.
+	/// Each project's failure and the solution's own, under <see cref="OutputLimit"/>, the note naming what was left
+	/// out included. The projects come first, since what each failed on is what the reason quotes; a section that
+	/// does not fit is named instead, and sections give way from the last to make room for that note.
 	/// </summary>
 	private static string Joined(IReadOnlyList<(string Name, string Output)> failures, string solutionTail)
 	{
-		var text = new StringBuilder();
-		var left = new List<string>();
+		var sections = failures
+			.Select(failure => (failure.Name, Text: $"{failure.Name}:\n{failure.Output}"))
+			.Append((Name: "the solution's restore", Text: $"The solution's restore:\n{solutionTail}"))
+			.Select((section, index) => (Index: index, section.Name, Text: section.Text.Length > OutputLimit ? section.Text[..OutputLimit] : section.Text))
+			.ToArray();
 
-		void Add(string name, string section)
+		var kept = new List<(int Index, string Name, string Text)>();
+		var left = new List<(int Index, string Name, string Text)>();
+		var length = 0;
+
+		foreach (var section in sections)
 		{
-			if (text.Length > 0 && text.Length + section.Length + 1 > OutputLimit)
+			var joined = kept.Count == 0 ? section.Text.Length : length + 1 + section.Text.Length;
+			if (kept.Count > 0 && joined > OutputLimit)
 			{
-				left.Add(name);
-				return;
+				left.Add(section);
+				continue;
 			}
 
-			if (text.Length > 0) text.Append('\n');
-			text.Append(section.Length > OutputLimit ? section[..OutputLimit] : section);
+			kept.Add(section);
+			length = joined;
 		}
 
-		foreach (var (name, output) in failures) Add(name, $"{name}:\n{output}");
-		Add("the solution's restore", $"The solution's restore:\n{solutionTail}");
+		string Note() => left.Count == 0 ? string.Empty : LeftOutNote([.. left.OrderBy(section => section.Index).Select(section => section.Name)]);
 
-		if (left.Count > 0)
+		while (kept.Count > 1 && length + Note().Length > OutputLimit)
 		{
-			var more = left.Count > LeftOutNamed ? $", and {left.Count - LeftOutNamed} more" : string.Empty;
-			text.Append($"\nLeft out to keep this short: {string.Join(", ", left.Take(LeftOutNamed))}{more}.");
+			var last = kept[^1];
+			kept.RemoveAt(kept.Count - 1);
+			left.Add(last);
+			length -= last.Text.Length + 1;
 		}
 
-		return text.ToString();
+		var text = string.Join('\n', kept.Select(section => section.Text));
+		var note = Note();
+		var room = OutputLimit - note.Length;
+
+		return (text.Length > room ? text[..Math.Max(0, room)] : text) + note;
+	}
+
+	/// <summary>The line naming the sections left out, the first few by name and the rest counted.</summary>
+	private static string LeftOutNote(IReadOnlyList<string> names)
+	{
+		var more = names.Count > LeftOutNamed ? $", and {names.Count - LeftOutNamed} more" : string.Empty;
+
+		return $"\nLeft out to keep this short: {string.Join(", ", names.Take(LeftOutNamed))}{more}.";
 	}
 
 	/// <summary>Whether this project has restore output written since <paramref name="since"/>, and not a failure.</summary>
 	private static bool RestoredSince(string projectPath, DateTime since) =>
 		!HasNoRestoreOutput(projectPath) && AssetsFiles(projectPath).Any(assets => File.GetLastWriteTimeUtc(assets) >= since);
+
+	/// <summary>
+	/// Whether <c>dotnet restore</c> writes anything for a project: one naming an SDK, or one naming none that takes
+	/// packages by <c>PackageReference</c>, which NuGet's targets restore whatever the project's style. One with
+	/// neither -- a <c>packages.config</c> project, or one with no packages -- is passed over.
+	/// </summary>
+	private static bool RestoreWritesFor(string projectPath)
+	{
+		if (ProjectItemStyle.FileNamesSdk(projectPath)) return true;
+
+		try
+		{
+			return File.ReadAllText(projectPath).Contains("PackageReference", StringComparison.OrdinalIgnoreCase);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			return true;
+		}
+	}
 
 	/// <summary>
 	/// Every error a restore's output reports, each with the project it was raised in, or null for one raised in no
@@ -559,12 +639,22 @@ public sealed partial class RestoreRunner
 	{
 		var full = Path.GetFullPath(solutionPath);
 
-		yield return $"-p:SolutionDir={SolutionFolder(full)}{Path.DirectorySeparatorChar}";
-		yield return $"-p:SolutionPath={full}";
-		yield return $"-p:SolutionName={Path.GetFileNameWithoutExtension(full)}";
-		yield return $"-p:SolutionFileName={Path.GetFileName(full)}";
-		yield return $"-p:SolutionExt={Path.GetExtension(full)}";
+		yield return $"-p:SolutionDir={Escaped(SolutionFolder(full) + Path.DirectorySeparatorChar)}";
+		yield return $"-p:SolutionPath={Escaped(full)}";
+		yield return $"-p:SolutionName={Escaped(Path.GetFileNameWithoutExtension(full))}";
+		yield return $"-p:SolutionFileName={Escaped(Path.GetFileName(full))}";
+		yield return $"-p:SolutionExt={Escaped(Path.GetExtension(full))}";
 	}
+
+	/// <summary>
+	/// A property value as MSBuild's command line reads it back. <c>;</c> and <c>,</c> separate values there, so a
+	/// path holding either is cut short or refused (<c>MSB1006</c>) and every project's restore fails on it; and
+	/// <c>%</c> starts an escape, so it is escaped first.
+	/// </summary>
+	private static string Escaped(string value) =>
+		value.Replace("%", "%25", StringComparison.Ordinal)
+			.Replace(";", "%3B", StringComparison.Ordinal)
+			.Replace(",", "%2C", StringComparison.Ordinal);
 
 	private static string SolutionFolder(string solutionPath) =>
 		Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? ".";
@@ -665,12 +755,17 @@ public sealed partial class RestoreRunner
 	/// <param name="Reason">Sentences that follow the reason the solution's restore ran.</param>
 	/// <param name="Failed">The projects whose own restore failed, by file name.</param>
 	/// <param name="Failures">What each of those printed, the end of it.</param>
+	/// <param name="NotReached">
+	/// The projects the budget left unrestored, by file name: never tried, or stopped when it ran out. A restore
+	/// that leaves any is no success, whatever the ones it reached did.
+	/// </param>
 	private sealed record EachPass(
 		bool Ran,
 		string Reason,
 		IReadOnlyList<string> Failed,
-		IReadOnlyList<(string Name, string Output)> Failures)
+		IReadOnlyList<(string Name, string Output)> Failures,
+		IReadOnlyList<string> NotReached)
 	{
-		public static EachPass NotRun(string reason) => new(false, reason, [], []);
+		public static EachPass NotRun(string reason) => new(false, reason, [], [], []);
 	}
 }

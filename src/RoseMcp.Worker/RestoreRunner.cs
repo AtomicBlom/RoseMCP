@@ -49,9 +49,10 @@ public sealed partial class RestoreRunner
 	private readonly ILogger<RestoreRunner> _logger;
 	private readonly Func<Command, CancellationToken, Task<(int ExitCode, string Output)>> _run;
 	private readonly TimeSpan _eachBudget;
+	private readonly TimeProvider _time;
 
 	public RestoreRunner(ILogger<RestoreRunner> logger)
-		: this(logger, RunAsync, EachBudget)
+		: this(logger, RunAsync, EachBudget, TimeProvider.System)
 	{
 	}
 
@@ -69,14 +70,20 @@ public sealed partial class RestoreRunner
 	/// <see cref="OperationCanceledException"/> once the command's <see cref="Command.Timeout"/> passes.
 	/// </param>
 	/// <param name="eachBudget">How long the restores of single projects may take between them.</param>
+	/// <param name="time">
+	/// What <paramref name="eachBudget"/> is measured by, so a test can spend it with the restores it scripts rather
+	/// than racing a wall clock a busy machine can spend before the first project is tried.
+	/// </param>
 	public RestoreRunner(
 		ILogger<RestoreRunner> logger,
 		Func<Command, CancellationToken, Task<(int ExitCode, string Output)>> run,
-		TimeSpan eachBudget)
+		TimeSpan eachBudget,
+		TimeProvider time)
 	{
 		_logger = logger;
 		_run = run;
 		_eachBudget = eachBudget;
+		_time = time;
 	}
 
 	public async Task<RestoreReport> EnsureRestoredAsync(
@@ -225,14 +232,14 @@ public sealed partial class RestoreRunner
 		var failures = new List<(string Name, string Output)>();
 		var notReached = new List<string>();
 		var tried = 0;
-		var clock = Stopwatch.StartNew();
+		var started = _time.GetTimestamp();
 
 		foreach (var project in candidates)
 		{
 			if (RestoredSince(project, since)) continue;
 
 			var name = Path.GetFileName(project);
-			var left = _eachBudget - clock.Elapsed;
+			var left = _eachBudget - _time.GetElapsedTime(started);
 			if (left <= TimeSpan.Zero)
 			{
 				notReached.Add(name);

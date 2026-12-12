@@ -155,22 +155,26 @@ public sealed class RestoreEachTests : IDisposable
 	/// A project that cannot restore fails the solution's restore on every load, so the projects tried on their own
 	/// stop at a budget rather than every load paying a restore per project. The ones not reached are named, and
 	/// stay unrestored.
+	/// <para>
+	/// The budget is spent on a clock the scripted restore moves, not on the wall clock: a budget short enough to run
+	/// out in a test can run out on a busy machine before the first project is tried.
+	/// </para>
 	/// </summary>
 	[Test]
 	public async Task Projects_are_restored_on_their_own_only_within_a_budget(CancellationToken cancellationToken)
 	{
 		var mobile = Project("Mobile");
 		var core = Project("Core");
+		var clock = new SteppedClock();
 		var script = new Script(command =>
 		{
 			if (command.Target == Solution) return Failed(Error(mobile, "NETSDK1147"));
 
-			Thread.Sleep(TimeSpan.FromMilliseconds(200));
+			clock.Advance(RestoreRunner.EachBudget + TimeSpan.FromSeconds(1));
 			return Failed(Error(mobile, "NETSDK1147"));
 		});
 
-		var report = await Runner(script, budget: TimeSpan.FromMilliseconds(50))
-			.EnsureRestoredAsync(Solution, [mobile, core], skip: false, cancellationToken);
+		var report = await Runner(script, clock).EnsureRestoredAsync(Solution, [mobile, core], skip: false, cancellationToken);
 
 		script.Commands.Select(command => command.Target).ShouldBe([Solution, mobile]);
 		report.Failed.ShouldBe(["Mobile.csproj"]);
@@ -231,11 +235,11 @@ public sealed class RestoreEachTests : IDisposable
 
 	private string Solution => Path.Combine(_root.FullName, "Shop.slnx");
 
-	private RestoreRunner Runner(Script script, TimeSpan? budget = null)
+	private RestoreRunner Runner(Script script, TimeProvider? time = null)
 	{
 		File.WriteAllText(Solution, "<Solution />");
 
-		return new RestoreRunner(NullLogger<RestoreRunner>.Instance, script.RunAsync, budget ?? RestoreRunner.EachBudget);
+		return new RestoreRunner(NullLogger<RestoreRunner>.Instance, script.RunAsync, RestoreRunner.EachBudget, time ?? TimeProvider.System);
 	}
 
 	/// <summary>
@@ -286,5 +290,17 @@ public sealed class RestoreEachTests : IDisposable
 
 			return Task.FromResult(answer(command));
 		}
+	}
+
+	/// <summary>A clock that stands still until a test moves it.</summary>
+	private sealed class SteppedClock : TimeProvider
+	{
+		private long _ticks;
+
+		public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+		public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+		public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
 	}
 }

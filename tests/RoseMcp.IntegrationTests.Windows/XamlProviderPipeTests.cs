@@ -699,7 +699,17 @@ public sealed class XamlProviderPipeTests
 		pipe.Connected.ShouldBeTrue();
 
 		provider.Dispose();
-		await Task.Delay(250);
+
+		// The pipe's reader is what sees the departure, and its read resumes on a thread-pool thread, so how
+		// soon it is seen is up to the pool rather than the pipe: at the start of a suite whose tests block
+		// pool threads, that is seconds. Waited for up to the bound every other step here is given, rather
+		// than paused for, since a fixed pause is a guess at how busy the machine is -- and a host that never
+		// notices still fails, at the bound.
+		var waited = Stopwatch.StartNew();
+		while (pipe.Connected && waited.Elapsed < Patience)
+		{
+			await Task.Delay(TimeSpan.FromMilliseconds(10));
+		}
 
 		pipe.Connected.ShouldBeFalse("a host that still believes a departed provider is connected never hangs up and never listens again");
 	}

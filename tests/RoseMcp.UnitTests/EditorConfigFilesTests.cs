@@ -77,6 +77,24 @@ public sealed class EditorConfigFilesTests
 		unread.ShouldBe([rooted, global], ignoreOrder: true);
 	}
 
+	/// <summary>
+	/// The compiler takes <c>root = true</c> with a colon for the equals sign, and with a comment after the value. Read
+	/// more narrowly than that, the walk goes past the root, and an .editorconfig above it that applies to nothing below
+	/// is named as one the project was never given.
+	/// </summary>
+	[Test]
+	[Arguments("root: true")]
+	[Arguments("root = true # the repository's own")]
+	[Arguments("root = true ; the repository's own")]
+	public void Stops_at_a_root_editorconfig_however_the_compiler_reads_one(string preamble)
+	{
+		using var sandbox = new Sandbox();
+		sandbox.OnDisk(".editorconfig", "[*.cs]\nindent_style = space\n");
+		var rooted = sandbox.OnDisk("P/.editorconfig", preamble + "\n[*.cs]\nindent_style = tab\n");
+
+		sandbox.Inside(EditorConfigFiles.NotGiven(sandbox.Project, sandbox.Path("P/A.cs"))).ShouldBe([rooted]);
+	}
+
 	/// <summary>Nothing on disk speaks for the file, so there is nothing to warn about.</summary>
 	[Test]
 	public void Has_nothing_to_say_where_nothing_is_on_disk()

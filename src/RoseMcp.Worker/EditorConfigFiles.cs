@@ -23,6 +23,9 @@ public static class EditorConfigFiles
 
 	private const string GlobalFileName = ".globalconfig";
 
+	/// <summary>The key <see cref="IsRoot"/> sets above an .editorconfig to see whether the compiler lets it through.</summary>
+	private const string RootProbeKey = "rosemcp_root_probe";
+
 	/// <summary>
 	/// The options the .editorconfig files from the path's directory up to the root of its drive give it,
 	/// combined the way the compiler combines them: a nearer file wins, and one saying
@@ -128,32 +131,35 @@ public static class EditorConfigFiles
 	}
 
 	/// <summary>
-	/// Whether an .editorconfig says <c>root = true</c> in its preamble, before any section, which is the only
-	/// place the key means anything. Read here rather than asked of Roslyn's parse, which keeps the answer to
-	/// itself. One that cannot be read says nothing, as it says nothing to the build either.
+	/// Whether an .editorconfig says <c>root = true</c> as the compiler reads it: in the preamble before any section,
+	/// with a colon taken for the equals sign and anything after a <c>#</c> or <c>;</c> past the value taken as a
+	/// comment. Roslyn's parse keeps the answer to itself, so it is asked what the answer does: a file one directory up
+	/// gives every file a key, and this one is root exactly where that key does not reach a file beside it. A narrower
+	/// reading walks past a root and names the files above it as never given, when they apply to nothing below it. One
+	/// that cannot be read says nothing, as it says nothing to the build either, and one at the root of a drive hides
+	/// nothing.
 	/// </summary>
 	private static bool IsRoot(string path)
 	{
+		if (Path.GetDirectoryName(path) is not { } directory) return false;
+		if (Path.GetDirectoryName(directory) is not { } above) return false;
+
+		AnalyzerConfig own;
+
 		try
 		{
-			foreach (var line in File.ReadLines(path))
-			{
-				var text = line.Trim();
-				if (text.StartsWith('[')) return false;
-
-				var equals = text.IndexOf('=', StringComparison.Ordinal);
-				if (equals < 0) continue;
-
-				var isRootKey = text[..equals].Trim().Equals("root", StringComparison.OrdinalIgnoreCase);
-				if (isRootKey) return text[(equals + 1)..].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
-			}
-
-			return false;
+			own = AnalyzerConfig.Parse(File.ReadAllText(path), path);
 		}
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 		{
 			return false;
 		}
+
+		var outer = AnalyzerConfig.Parse($"[*]\n{RootProbeKey} = above\n", Path.Combine(above, FileName));
+		var configs = AnalyzerConfigSet.Create(ImmutableArray.Create(own, outer));
+		var options = configs.GetOptionsForSourcePath(Path.Combine(directory, "probe.cs")).AnalyzerOptions;
+
+		return !options.ContainsKey(RootProbeKey);
 	}
 
 	private static HashSet<string> GivenPaths(Project project) =>

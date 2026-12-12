@@ -106,7 +106,9 @@ public sealed class ConnectedClientsRouteTests
 			Content = new StringContent(new string(' ', 128 * 1024), System.Text.Encoding.UTF8, "application/json"),
 		};
 		huge.Headers.Add(RelayProtocol.RelayHeader, RelayProtocol.NewRelayId());
-		(await http.SendAsync(huge, cancellationToken)).StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+		using var tooLarge = await http.SendAsync(huge, cancellationToken);
+		tooLarge.StatusCode.ShouldBe(HttpStatusCode.RequestEntityTooLarge);
+		tooLarge.Headers.ConnectionClose.ShouldBe(true, "a body refused unread costs the connection, so the client is told not to keep it");
 
 		(await http.GetFromJsonAsync<List<ClientSummary>>("/admin/clients", ContractJson.Options, cancellationToken)).ShouldBeEmpty();
 	}

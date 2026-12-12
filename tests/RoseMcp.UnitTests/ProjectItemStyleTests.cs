@@ -9,10 +9,15 @@ namespace RoseMcp.UnitTests;
 /// </summary>
 public sealed class ProjectItemStyleTests
 {
+	/// <summary>
+	/// Each way a project's text brings in an SDK, including a wrapper SDK's <c>Sdk.props</c> imported by a path
+	/// only evaluation could expand: what the text answers for a project the load could not evaluate.
+	/// </summary>
 	[Test]
 	[Arguments("""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup /></Project>""")]
 	[Arguments("""<Project><Sdk Name="Microsoft.NET.Sdk" /></Project>""")]
 	[Arguments("""<Project><Import Sdk="Microsoft.NET.Sdk" Project="Sdk.props" /></Project>""")]
+	[Arguments("""<Project><Import Project="$(WrapperRoot)build\Wrapper.Sdk\Sdk\Sdk.props" /></Project>""")]
 	public void Reads_an_sdk_project_as_globbing_its_files(string project)
 	{
 		ProjectItemStyle.GlobsSourceFiles(project).ShouldBeTrue();

@@ -18,12 +18,12 @@ public sealed record NewFileResult
 	public required bool StructuralChange { get; init; }
 
 	/// <summary>
-	/// Source files that are inside a project's directory but were not added, because that project
-	/// lists the files it compiles instead of globbing them. Said out loud rather than dropped: the
-	/// file exists, it looks compiled, and it is not -- which is a thing nobody would guess at from
-	/// an answer that simply did not mention it.
+	/// Source files that are inside a project's directory but were not added, because no compilation of that
+	/// project compiles them: it lists the files it compiles and not these, or its globs leave them out. Said out
+	/// loud rather than dropped: the file exists, it looks compiled, and it is not -- which is a thing nobody would
+	/// guess at from an answer that simply did not mention it.
 	/// </summary>
-	public required IReadOnlyList<string> NotInTheBuild { get; init; }
+	public required IReadOnlyList<Outside> NotInTheBuild { get; init; }
 
 	/// <summary>
 	/// The tracking changes absorbing worked out. Applied by the caller in the same step that takes
@@ -32,4 +32,12 @@ public sealed record NewFileResult
 	public required DiskTrackerUpdate Tracker { get; init; }
 
 	public bool AnythingChanged => Added.Count > 0 || StructuralChange;
+
+	/// <summary>A source file inside a project's directory that the project does not compile.</summary>
+	/// <param name="Path">The file.</param>
+	/// <param name="ProjectGlobs">
+	/// Whether the project globs its files, so a glob's exclude or a remove leaves this one out, rather than
+	/// naming each file and not this one.
+	/// </param>
+	public sealed record Outside(string Path, bool ProjectGlobs);
 }

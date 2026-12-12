@@ -649,7 +649,7 @@ public sealed class AddFileTests
 			    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
 			  </PropertyGroup>
 			  <ItemGroup>
-			    <Compile Include="**\*.cs" Exclude="obj\**;bin\**;Listed.cs;Unlisted.cs" />
+			    <Compile Include="Greeter.cs" />
 			    {named}
 			  </ItemGroup>
 			</Project>

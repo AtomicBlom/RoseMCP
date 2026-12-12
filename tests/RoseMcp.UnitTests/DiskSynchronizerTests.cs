@@ -188,6 +188,72 @@ public sealed class DiskSynchronizerTests
 		absorbed.Added.ShouldContain(onDisk);
 	}
 
+	/// <summary>
+	/// A project whose text names no SDK -- it imports one through a file of its own -- but whose evaluation globs
+	/// its directory compiles a file that appears there. Taking the text's word leaves the file out, and every use
+	/// of what it declares reports an error the build does not have.
+	/// </summary>
+	[Test]
+	public async Task A_file_the_evaluated_globs_reach_is_absorbed_whatever_the_project_text_says()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		await File.WriteAllTextAsync(tree.ProjectPath, """<Project><Import Project="..\Wrapper.props" /></Project>""", token);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, new CompileGlobs(true, _ => true)), token);
+
+		var written = tree.PathTo("App", "Readout.cs");
+		await File.WriteAllTextAsync(written, "class Readout;", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldContain(written);
+		absorbed.NotInTheBuild.ShouldBeEmpty();
+	}
+
+	/// <summary>
+	/// A file the evaluated globs leave out -- a <c>Compile Remove</c> the project file's text may not even hold --
+	/// is not absorbed, and is reported as left out by a project that globs rather than by one listing its files.
+	/// </summary>
+	[Test]
+	public async Task A_file_the_evaluated_globs_leave_out_is_declined()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var drafts = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Drafts");
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(
+			tree.Solution,
+			tree.SolutionPath,
+			Evaluated(tree, new CompileGlobs(true, path => !path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase))),
+			token);
+
+		var written = tree.PathTo("App", "Drafts", "Sketch.cs");
+		Directory.CreateDirectory(Path.GetDirectoryName(written)!);
+		await File.WriteAllTextAsync(written, "class Sketch;", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBeEmpty();
+		absorbed.NotInTheBuild.ShouldBe([new NewFileResult.Outside(written, ProjectGlobs: true)]);
+	}
+
+	/// <summary>Every project evaluated, importing nothing, with <paramref name="globs"/> as its Compile items.</summary>
+	private static EvaluationInputs Evaluated(LoadedTree tree, CompileGlobs globs) =>
+		new(
+			new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+			{
+				[tree.ProjectPath] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+			},
+			[],
+			sources: new SourceItems(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
+			{
+				[tree.ProjectPath] = new ProjectSources(globs, new Dictionary<string, CompileGlobs>()),
+			}));
+
 	/// <summary>Every project evaluated, importing nothing.</summary>
 	private static EvaluationInputs Evaluated(LoadedTree tree) =>
 		new(

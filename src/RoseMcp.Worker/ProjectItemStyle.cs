@@ -13,11 +13,12 @@ namespace RoseMcp.Worker;
 /// compilation nobody has.
 /// </para>
 /// <para>
-/// A parse and not a build, for the same reason <c>SolutionResolver</c> reads project lists that way:
-/// this runs on the read barrier, and paying a design-time build to answer it would cost more than
-/// the answer is worth. It follows that a property set in an imported file rather than in the project
-/// is not seen -- so the answer is only used to <em>decline</em> to guess, never to overrule
-/// something known.
+/// The project's evaluated <c>Compile</c> globs answer whether it globs, wherever the load evaluated it
+/// (<see cref="SourceItems"/>); this text is what answers for a project it could not. A parse and not a
+/// build, for the same reason <c>SolutionResolver</c> reads project lists that way: this runs on the read
+/// barrier, and paying for an evaluation there would cost more than the answer is worth. It follows that a
+/// property set in an imported file rather than in the project is not seen -- so the answer is only used to
+/// <em>decline</em> to guess, never to overrule something known.
 /// </para>
 /// </summary>
 public static class ProjectItemStyle
@@ -29,6 +30,11 @@ public static class ProjectItemStyle
 	/// projects do and because the alternative failure is worse: declining to add a file that really
 	/// is compiled leaves every answer about it wrong in a way that looks exactly like an answer
 	/// about code with no problems.
+	/// </para>
+	/// <para>
+	/// An SDK is named in any of three spellings -- the attribute on <c>Project</c>, an <c>Sdk</c> element,
+	/// an <c>Import</c> carrying an <c>Sdk</c> attribute -- or imported by path: a <c>&lt;Project&gt;</c> that
+	/// imports a wrapper SDK's <c>Sdk.props</c> gets the default globs through it, as one naming the SDK does.
 	/// </para>
 	/// </summary>
 	public static bool GlobsSourceFiles(string projectFileText)
@@ -43,12 +49,10 @@ public static class ProjectItemStyle
 			var root = XDocument.Parse(projectFileText).Root;
 			if (root is null) return true;
 
-			// Three spellings of the same thing: the attribute on Project, an Sdk element, and an
-			// Import carrying an Sdk attribute. Any of them brings the default globs with it.
 			if (root.Attribute("Sdk") is not null) return true;
 
 			return root.Descendants().Any(element =>
-				element.Name.LocalName == "Sdk" || element.Attribute("Sdk") is not null);
+				element.Name.LocalName == "Sdk" || element.Attribute("Sdk") is not null || ImportsSdkProps(element));
 		}
 		catch (System.Xml.XmlException)
 		{
@@ -130,6 +134,16 @@ public static class ProjectItemStyle
 			return false;
 		}
 	}
+
+	/// <summary>
+	/// Whether <paramref name="element"/> is an <c>Import</c> of a file called <c>Sdk.props</c>, the name an MSBuild
+	/// SDK gives the file that brings in its properties and, for a .NET SDK, its default items. Matched on the file
+	/// name alone, since the path to it is usually a property only evaluation can expand.
+	/// </summary>
+	private static bool ImportsSdkProps(XElement element) =>
+		element.Name.LocalName == "Import"
+			&& element.Attribute("Project")?.Value is { } imported
+			&& string.Equals(Path.GetFileName(imported.Replace('\\', '/')), "Sdk.props", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Whether a property is set to false anywhere in the text. Matched textually rather than by

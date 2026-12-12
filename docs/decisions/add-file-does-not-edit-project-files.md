@@ -4,9 +4,11 @@
 owning project lists the files it compiles rather than globbing them, the file is not in the
 build, and the tool says so in the result. It does not add a `Compile` item to the project file.
 
-**Why the case exists.** `ProjectItemStyle.GlobsSourceFiles` reads the project's own text to
-decide whether a file beside its siblings is in the build or merely near it. An SDK-style project
-globs its directory, so a new file is compiled the moment it exists. A project that disables the
+**Why the case exists.** The project's evaluated `Compile` globs decide whether a file beside its
+siblings is in the build or merely near it (`SourceItems`, read from the evaluation the load already
+makes), and `ProjectItemStyle.GlobsSourceFiles` reads the project's own text for a project that could
+not be evaluated. An SDK-style project globs its directory, so a new file is compiled the moment it
+exists -- however the SDK reached it, including through a wrapper SDK's `Sdk.props` imported by path. A project that disables the
 default items compiles nothing it has not named, and a file written into it is invisible to the
 compiler. The read barrier already reports this for a file that appears on disk
 (`WorkspaceSession.cs:224-229`); a tool that creates one should say it at the moment of creation,

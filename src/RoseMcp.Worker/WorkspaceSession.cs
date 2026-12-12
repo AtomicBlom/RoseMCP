@@ -235,6 +235,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 				{
 					Solution = _current,
 					Revision = Revision,
+					Sources = _synchronizer.Sources,
 					Stale = true,
 					Notices = notices,
 				};
@@ -312,11 +313,14 @@ public sealed class WorkspaceSession : IAsyncDisposable
 
 		// Said whether or not anything else changed, because the file exists, it looks compiled, and
 		// it is not -- and nothing in an answer that simply omits it would suggest otherwise.
-		foreach (var path in appeared.NotInTheBuild.Take(5))
+		foreach (var outside in appeared.NotInTheBuild.Take(5))
 		{
-			notices.Add($"{Path.GetFileName(path)} appeared beside a project that lists the files it compiles "
-				+ "rather than globbing them, so it is not in the build and nothing here can see it. Add it to "
-				+ "the project file.");
+			notices.Add(outside.ProjectGlobs
+				? $"{Path.GetFileName(outside.Path)} appeared in a project's folder whose Compile items leave it out -- "
+					+ "an Exclude or a Remove matches it -- so it is not in the build and nothing here can see it."
+				: $"{Path.GetFileName(outside.Path)} appeared beside a project that lists the files it compiles "
+					+ "rather than globbing them, so it is not in the build and nothing here can see it. Add it to "
+					+ "the project file.");
 		}
 
 		if (sync.Deferred.Count > 0)
@@ -333,6 +337,7 @@ public sealed class WorkspaceSession : IAsyncDisposable
 		{
 			Solution = _current,
 			Revision = Revision,
+			Sources = _synchronizer.Sources,
 			Notices = notices,
 		};
 	}

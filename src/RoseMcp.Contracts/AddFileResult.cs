@@ -23,10 +23,12 @@ public sealed record AddFileResult : WorkspaceMutationResult
 	public required IReadOnlyList<string> Types { get; init; }
 
 	/// <summary>
-	/// False when the owning project lists the files it compiles rather than globbing them, so the
-	/// file exists and the build cannot see it until the project names it. Not an error and not a
-	/// notice: it is the one fact about a new file that nothing else would reveal, because a
-	/// compilation that does not include it reports no problems with it at all.
+	/// False when the owning project does not compile the file: it lists the files it compiles rather
+	/// than globbing them, or its Compile items exclude or remove this one. Judged from the project's
+	/// evaluated items where the load evaluated it, else from its text. The file exists and the build
+	/// cannot see it. Not an error and not a notice: it is the one fact about a new file that nothing
+	/// else would reveal, because a compilation that does not include it reports no problems with it at
+	/// all.
 	/// </summary>
 	public required bool InTheBuild { get; init; }
 

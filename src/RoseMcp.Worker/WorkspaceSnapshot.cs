@@ -22,6 +22,13 @@ public sealed record WorkspaceSnapshot
 	public bool Stale { get; init; }
 
 	/// <summary>
+	/// Which source files each project compiles, as the evaluation behind <see cref="Solution"/> says. A snapshot
+	/// made for one edit's own use carries none, and a question about a new file then falls back to the project
+	/// file's text.
+	/// </summary>
+	public SourceItems Sources { get; init; } = SourceItems.None;
+
+	/// <summary>
 	/// Things that happened during reconciliation and that a caller should know about: projects
 	/// reloaded, documents dropped, files that could not be read this time. A snapshot handed to a read
 	/// also leads with the workspace being degraded, where it is, so every answer passing these on says so.

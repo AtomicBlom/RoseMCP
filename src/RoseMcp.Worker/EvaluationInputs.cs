@@ -21,6 +21,11 @@ namespace RoseMcp.Worker;
 /// costs tens of milliseconds a project, against seconds for the design-time build that precedes it.
 /// It lists only imports that exist, so a build file that appears still has to be caught by its name.
 /// </para>
+/// <para>
+/// The same evaluation says which source files each project compiles (<see cref="Sources"/>), which is how a
+/// file that appears after the load is judged in or out of the build. A multi-targeted project is evaluated
+/// once more per framework for that, as the design-time build loads it.
+/// </para>
 /// </summary>
 public sealed class EvaluationInputs
 {
@@ -33,15 +38,18 @@ public sealed class EvaluationInputs
 	/// Which analyzer config files each evaluated project discovers, keyed like <paramref name="imports"/>, where
 	/// it differs from <see cref="ConfigDiscovery.Both"/>. Null or missing an entry means both.
 	/// </param>
+	/// <param name="sources">Which source files each evaluated project compiles. Null means none was read.</param>
 	public EvaluationInputs(
 		IReadOnlyDictionary<string, IReadOnlySet<string>> imports,
 		IReadOnlyList<ProjectEvaluationFailure> failures,
-		IReadOnlyDictionary<string, ConfigDiscovery>? discovery = null)
+		IReadOnlyDictionary<string, ConfigDiscovery>? discovery = null,
+		SourceItems? sources = null)
 	{
 		Imports = imports;
 		Failures = failures;
 		Unevaluated = [.. failures.Select(failure => failure.Project)];
 		_discovery = discovery ?? new Dictionary<string, ConfigDiscovery>();
+		Sources = sources ?? SourceItems.None;
 	}
 
 	/// <summary>Nothing evaluated.</summary>
@@ -62,6 +70,9 @@ public sealed class EvaluationInputs
 	/// SDK, which decides whether its failure is expected.
 	/// </summary>
 	public IReadOnlyList<ProjectEvaluationFailure> Failures { get; }
+
+	/// <summary>Which source files each evaluated project compiles, by its evaluated <c>Compile</c> globs.</summary>
+	public SourceItems Sources { get; }
 
 	/// <summary>Every file any project imported, each once.</summary>
 	public IEnumerable<string> Files =>
@@ -92,6 +103,7 @@ public sealed class EvaluationInputs
 		var imports = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
 		var failures = new List<ProjectEvaluationFailure>();
 		var discovery = new Dictionary<string, ConfigDiscovery>(StringComparer.OrdinalIgnoreCase);
+		var sources = new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase);
 
 		using var collection = new ProjectCollection(
 			globalProperties.ToDictionary(property => property.Key, property => property.Value));
@@ -111,6 +123,8 @@ public sealed class EvaluationInputs
 				var configs = Discovery(project);
 				if (configs != ConfigDiscovery.Both) discovery[path] = configs;
 
+				if (SourcesOf(collection, project, logger) is { } compiled) sources[path] = compiled;
+
 				collection.UnloadProject(project);
 			}
 			catch (Exception exception) when (exception is not OperationCanceledException)
@@ -127,7 +141,7 @@ public sealed class EvaluationInputs
 			}
 		}
 
-		return new EvaluationInputs(imports, failures, discovery);
+		return new EvaluationInputs(imports, failures, discovery, new SourceItems(sources));
 	}
 
 	/// <summary>
@@ -153,6 +167,97 @@ public sealed class EvaluationInputs
 		}
 
 		return new ProjectEvaluationFailure { Project = path, Message = message, NamesSdk = namesSdk };
+	}
+
+	/// <summary>
+	/// The <c>Compile</c> globs of <paramref name="project"/>, and of each of its frameworks where it names several
+	/// in <c>TargetFrameworks</c> and none in <c>TargetFramework</c>.
+	/// <para>
+	/// That is the condition on which the design-time build loads one compilation per framework, each evaluated
+	/// with <c>TargetFramework</c> set, so a <c>Compile Remove</c> conditioned on a framework is seen only in the
+	/// framework's own evaluation. Only such a project pays for more than the evaluation already made.
+	/// </para>
+	/// <para>
+	/// Null where the project's globs cannot be read, and a framework whose evaluation fails keeps the project's
+	/// answer: either way the caller is left with an answer no worse than the project's text, and the load,
+	/// which the design-time build has already completed, goes on.
+	/// </para>
+	/// </summary>
+	private static ProjectSources? SourcesOf(ProjectCollection collection, Project project, ILogger logger)
+	{
+		CompileGlobs own;
+		try
+		{
+			own = GlobsOf(project);
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			logger.LogWarning(
+				exception,
+				"Could not read the Compile items of {Project}; its project file decides which new files it compiles.",
+				project.FullPath);
+			return null;
+		}
+
+		var frameworks = new Dictionary<string, CompileGlobs>(StringComparer.OrdinalIgnoreCase);
+
+		var targetsSeveral = string.IsNullOrWhiteSpace(project.GetPropertyValue("TargetFramework"));
+		var named = targetsSeveral
+			? project.GetPropertyValue("TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+			: [];
+
+		foreach (var framework in named.Distinct(StringComparer.OrdinalIgnoreCase))
+		{
+			var properties = new Dictionary<string, string>(project.GlobalProperties, StringComparer.OrdinalIgnoreCase)
+			{
+				["TargetFramework"] = framework,
+			};
+
+			try
+			{
+				var inner = collection.LoadProject(project.FullPath, properties, toolsVersion: null);
+				frameworks[framework] = GlobsOf(inner);
+				collection.UnloadProject(inner);
+			}
+			catch (Exception exception) when (exception is not OperationCanceledException)
+			{
+				logger.LogWarning(
+					exception,
+					"Could not evaluate {Project} for {Framework}; the project's own Compile items answer for it.",
+					project.FullPath,
+					framework);
+			}
+		}
+
+		return new ProjectSources(own, frameworks);
+	}
+
+	/// <summary>
+	/// The globs of one evaluation's <c>Compile</c> items, each already less its excludes and the removes after it.
+	/// <para>
+	/// A path is matched relative to the project's directory as well as whole. MSBuild roots each glob it hands
+	/// back at the directory of the file that declared the item -- the SDK's own folder, for the default
+	/// <c>**/*.cs</c> -- while evaluation expands it against the project's, so a full path under the project matches
+	/// nothing and the path relative to the project, joined to that root, matches what evaluation would. The whole
+	/// path is for a glob an import wrote as an absolute path, which no root changes.
+	/// </para>
+	/// </summary>
+	private static CompileGlobs GlobsOf(Project project)
+	{
+		var globs = project.GetAllGlobs("Compile")
+			.Select(glob => glob.MsBuildGlob)
+			.Where(glob => glob is not null)
+			.ToArray();
+
+		if (globs.Length == 0) return CompileGlobs.Listing;
+
+		var directory = project.DirectoryPath;
+
+		return new CompileGlobs(true, path =>
+		{
+			var relative = Path.GetRelativePath(directory, path);
+			return globs.Any(glob => glob.IsMatch(relative) || glob.IsMatch(path));
+		});
 	}
 
 	/// <summary>

@@ -76,8 +76,9 @@ public static class SymbolLocator
 
 		var hint = File.Exists(full)
 			? "The file is on disk, so either no project compiles it -- a project that lists its files "
-				+ "rather than globbing them claims nothing new -- or another solution over these "
-				+ "directories does, which the workspace argument settles."
+				+ "rather than globbing them claims nothing new, and neither does one whose Compile items "
+				+ "exclude or remove it -- or another solution over these directories does, which the "
+				+ "workspace argument settles."
 			: "Nothing is at that path. A file this solution is about to compile appears on the next "
 				+ "call, once it exists and a project's globs reach it.";
 

@@ -29,6 +29,13 @@ public sealed class FixtureSolution : IDisposable
 	/// Copies <paramref name="fixtureName"/> into a temp directory, sources only. The fixture
 	/// directory's Directory.Build.props stoppers come too, so the copy keeps building like a
 	/// stranger's solution rather than inheriting this repo's settings.
+	/// <para>
+	/// An .editorconfig saying <c>root = true</c> and nothing else goes beside them, the same stopper for
+	/// the walk that finds .editorconfig files. Without it a copy is laid out by whatever .editorconfig
+	/// the machine keeps above its temporary directory, which then decides the indentation and line
+	/// endings of every file a test writes. It declares nothing, so a fixture without an .editorconfig of
+	/// its own still has nothing saying how it is laid out.
+	/// </para>
 	/// </summary>
 	public static FixtureSolution Copy(string fixtureName, string solutionFileName)
 	{
@@ -42,6 +49,8 @@ public sealed class FixtureSolution : IDisposable
 		{
 			File.Copy(stopper, System.IO.Path.Combine(root, System.IO.Path.GetFileName(stopper)));
 		}
+
+		File.WriteAllText(System.IO.Path.Combine(root, ".editorconfig"), "root = true\n");
 
 		CopyTree(System.IO.Path.Combine(source, fixtureName), System.IO.Path.Combine(root, fixtureName));
 

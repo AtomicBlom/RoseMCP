@@ -37,11 +37,27 @@ public sealed class SolutionResolverTests
 		SolutionResolver.Resolve(fixture.SolutionPath).ShouldBe(fixture.SolutionPath, StringCompareShould.IgnoreCase);
 	}
 
-	/// <summary>A project with no solution above it is still perfectly loadable.</summary>
+	/// <summary>
+	/// A project with no solution above it is still perfectly loadable.
+	/// <para>
+	/// Every directory above the project is part of what this asks, up to the root of the drive, and the test can
+	/// write nothing there that stops the walk short of a solution, which would then be the answer. A solution above
+	/// the temporary directory is a fact about the machine running it, so it is checked first and named, rather than
+	/// found by the resolver and reported as the resolver choosing it.
+	/// </para>
+	/// </summary>
 	[Test]
 	public void Falls_back_to_a_bare_project_when_no_solution_encloses_it()
 	{
 		var root = Path.Combine(Path.GetTempPath(), "rosemcp-tests", $"bare-{Guid.NewGuid():N}");
+
+		if (SolutionAtOrAbove(Path.GetDirectoryName(root)!) is { } stray)
+		{
+			MachineLimit.Reached(
+				$"{stray} encloses the temporary directory, so no directory there is outside every solution, "
+					+ "and this test needs one with a project in it.");
+		}
+
 		var projectDirectory = Path.Combine(root, "Lonely");
 		Directory.CreateDirectory(projectDirectory);
 
@@ -261,6 +277,32 @@ public sealed class SolutionResolverTests
 		var choice = SolutionResolver.Choose(Path.Combine(repository.Root, "Tools", "Shared", "Thing.cs"));
 
 		choice.SolutionPath.ShouldBe(repository.Area, StringCompareShould.IgnoreCase);
+	}
+
+	/// <summary>
+	/// The nearest solution file in <paramref name="directory"/> or a directory above it, or null where there is
+	/// none: what the resolver would find walking up from anything placed there.
+	/// </summary>
+	private static string? SolutionAtOrAbove(string directory)
+	{
+		string[] extensions = [".sln", ".slnx", ".slnf"];
+
+		for (var current = new DirectoryInfo(directory); current is not null; current = current.Parent)
+		{
+			try
+			{
+				var solution = current.EnumerateFiles()
+					.FirstOrDefault(file => extensions.Contains(file.Extension, StringComparer.OrdinalIgnoreCase));
+
+				if (solution is not null) return solution.FullName;
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+			{
+				// A directory that cannot be listed hides nothing from this that it does not hide from the resolver.
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>

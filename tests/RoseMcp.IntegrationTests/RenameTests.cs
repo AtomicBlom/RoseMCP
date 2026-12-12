@@ -167,8 +167,9 @@ public sealed class RenameTests
 	/// <summary>
 	/// A multi-targeted project is a project per framework, and a name resolves to one of them. Where that one is
 	/// a framework older than the type the ambiguity is with, it sees no ambiguity at all, so the uses are found in
-	/// the framework that has them -- every copy of each file the symbol is declared in -- and named once, and each
-	/// copy ends with the text that is written.
+	/// the framework that has them -- every copy of each file the symbol is declared in -- and named once. Code inside
+	/// an <c>#if</c> only the newer framework compiles is renamed in that framework's copy alone, and every copy
+	/// still ends with the text that is written.
 	/// </summary>
 	[Test]
 	public async Task Takes_the_ambiguous_uses_of_every_framework_a_project_targets()
@@ -183,10 +184,13 @@ public sealed class RenameTests
 
 		result.AmbiguousUses.ShouldContain($"{rulesPath}:7:16 (System.Threading.Lock)");
 		result.AmbiguousUses.ShouldContain($"{rulesPath}:7:35 (System.Threading.Lock)");
+		result.AmbiguousUses.ShouldContain($"{rulesPath}:10:16 (System.Threading.Lock)");
+		result.AmbiguousUses.ShouldContain($"{rulesPath}:10:36 (System.Threading.Lock)");
 		result.AmbiguousUses.ShouldBeUnique();
 
 		var rules = await File.ReadAllTextAsync(rulesPath, cancellation);
 		rules.ShouldContain("public static DoorLock Make() => new DoorLock(3);", Case.Sensitive);
+		rules.ShouldContain("public static DoorLock Newer() => new DoorLock(10);", Case.Sensitive);
 
 		var snapshot = await session.ReadAsync(cancellation);
 		var copies = snapshot.Solution.GetDocumentIdsWithFilePath(rulesPath);

@@ -139,12 +139,33 @@ internal sealed class FakeUpstream : RelayUpstream
 	/// <summary>Whether an introduction fails, as one to a broker that has just gone does.</summary>
 	public bool IntroductionsFail { get; set; }
 
-	public override Task IntroduceAsync(RelayClient client, CancellationToken cancellationToken)
+	private int _failedIntroductions;
+
+	/// <summary>How many introductions have failed because <see cref="IntroductionsFail"/> was set.</summary>
+	public int FailedIntroductions => Volatile.Read(ref _failedIntroductions);
+
+	/// <summary>Whether the broker refuses an introduction, as one too large for it does every time it is sent.</summary>
+	public bool IntroductionsRefused { get; set; }
+
+	/// <summary>Every introduction refused because <see cref="IntroductionsRefused"/> was set, in order.</summary>
+	public ConcurrentQueue<RelayClient> Refused { get; } = new();
+
+	public override Task<bool> IntroduceAsync(RelayClient client, CancellationToken cancellationToken)
 	{
-		if (IntroductionsFail) throw new HttpRequestException("Nothing is listening.");
+		if (IntroductionsFail)
+		{
+			Interlocked.Increment(ref _failedIntroductions);
+			throw new HttpRequestException("Nothing is listening.");
+		}
+
+		if (IntroductionsRefused)
+		{
+			Refused.Enqueue(client);
+			return Task.FromResult(false);
+		}
 
 		Introductions.Enqueue((_current, client));
-		return Task.CompletedTask;
+		return Task.FromResult(true);
 	}
 
 	public override async Task<WatchEnd> WatchAsync(McpClient client, string? instance, CancellationToken cancellationToken)

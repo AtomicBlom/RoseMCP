@@ -95,7 +95,7 @@ public static class AddFileService
 			progress?.Report("Working out which namespaces the code needs", 45);
 
 			(solution, imports) = await WithImportsAsync(
-				diagnostics, snapshot.Solution, solution, id, path, rules, cancellationToken);
+				diagnostics, snapshot, solution, id, path, rules, cancellationToken);
 		}
 
 		// A multi-targeted project that lists the path has a document for it per target, and each gets
@@ -532,7 +532,7 @@ public static class AddFileService
 	/// </summary>
 	private static async Task<(Solution Solution, ResolvedImports.Imports Imports)> WithImportsAsync(
 		DiagnosticsService diagnostics,
-		Solution before,
+		WorkspaceSnapshot before,
 		Solution after,
 		DocumentId id,
 		string path,

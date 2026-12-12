@@ -91,6 +91,24 @@ public static class ProjectItemStyle
 	}
 
 	/// <summary>
+	/// Whether the project file at <paramref name="projectFile"/> names an SDK, as <see cref="NamesSdk"/> reads its
+	/// text. A file that is missing or cannot be read answers true, for the reason text that will not parse does.
+	/// </summary>
+	public static bool FileNamesSdk(string? projectFile)
+	{
+		if (string.IsNullOrEmpty(projectFile) || !File.Exists(projectFile)) return true;
+
+		try
+		{
+			return NamesSdk(File.ReadAllText(projectFile));
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
+			return true;
+		}
+	}
+
+	/// <summary>
 	/// Whether the project's own text names <paramref name="path"/> in a <c>Compile</c> item and does not
 	/// remove it again, which puts the file in the build of a project that lists its files whether it is
 	/// on disk yet or not.

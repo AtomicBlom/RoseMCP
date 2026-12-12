@@ -279,6 +279,7 @@ public sealed class TrayRelay : IAsyncDisposable
 				upstream, tray, hello?.Instance, ToolSurface.Of(tools, tray.ServerInstructions), directory, session, loggerFactory);
 
 			relay._retries.Learn(tools);
+			directory.Log(relay._logger);
 			relay.SayIfAnotherBuild(tray);
 			relay.SayIfAnotherProtocol(hello);
 
@@ -349,8 +350,8 @@ public sealed class TrayRelay : IAsyncDisposable
 			cancellationToken);
 
 	/// <summary>
-	/// Forwards one call, adding the directory this session was started in and the name it serves under, and
-	/// changing nothing else.
+	/// Forwards one call, adding the directory its session stands in at that call and the name it serves under,
+	/// and changing nothing else.
 	/// <para>
 	/// A fact, not a conclusion, and that distinction is the whole of it. This used to resolve the
 	/// working directory to a solution and write the answer into the <c>workspace</c> argument, which
@@ -384,7 +385,7 @@ public sealed class TrayRelay : IAsyncDisposable
 
 		// Read once per call, so a retry is sent from where the call was made.
 		var origin = _directory.Current;
-		if (_introduction.Moved(origin)) IntroduceAgain();
+		if (_introduction.Stale(origin)) IntroduceAgain();
 
 		var result = await InvokeAsync(
 			(tray, token) => CancellableToolCall.InvokeAsync(
@@ -448,6 +449,9 @@ public sealed class TrayRelay : IAsyncDisposable
 			_introductionQueued = false;
 		}
 
+		RelayClient? client = null;
+		var delivered = false;
+
 		try
 		{
 			using var bounded = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -461,13 +465,18 @@ public sealed class TrayRelay : IAsyncDisposable
 				offered = Volatile.Read(ref _surface).Fingerprint;
 			}
 
-			var client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
-			await _upstream.IntroduceAsync(client, bounded.Token);
+			client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
+			delivered = await _upstream.IntroduceAsync(client, bounded.Token);
 		}
 		catch (Exception exception)
 		{
 			_logger.LogDebug(exception, "Could not tell {Upstream} whom this relay serves.", _upstream.Name);
 		}
+
+		if (client is null) return;
+
+		if (delivered) _introduction.Delivered(client);
+		else _introduction.Undelivered(client);
 	}
 
 	/// <summary>

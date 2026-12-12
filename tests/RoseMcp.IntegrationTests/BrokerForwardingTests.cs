@@ -645,6 +645,43 @@ public sealed class BrokerForwardingTests
 	}
 
 	/// <summary>
+	/// A named solution is said to be gone only where a worker had it open. A path that never named one -- a
+	/// relative path measured from a checkout the session had left -- is told there is no solution at it, since
+	/// "no longer" sends the caller looking for what deleted a file that never was.
+	/// </summary>
+	[Test]
+	public async Task A_named_solution_is_gone_only_where_a_worker_had_it_open()
+	{
+		var cancellationToken = TestContext.Current!.Execution.CancellationToken;
+		using var fixture = FixtureSolution.Copy("Simple", "Simple.sln");
+		await using var manager = CreateManager();
+
+		var never = RootedPath.Absolute(Path.Combine(Path.GetDirectoryName(fixture.SolutionPath)!, "Never.sln"));
+		var unknown = await Should.ThrowAsync<InvalidOperationException>(
+			() => manager.GetOrStartAsync(WorkspaceHints.From(never), cancellationToken));
+		unknown.Message.ShouldBe($"There is no solution or project at {never.Value}.");
+
+		var worker = await manager.GetOrStartAsync(WorkspaceHints.From(RootedPath.Absolute(fixture.SolutionPath)), cancellationToken);
+		using (var process = System.Diagnostics.Process.GetProcessById(worker.ProcessId!.Value))
+		{
+			process.Kill(entireProcessTree: true);
+		}
+
+		var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+		while (worker.IsAlive && DateTime.UtcNow < deadline)
+		{
+			await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+		}
+
+		worker.IsAlive.ShouldBeFalse("the worker was killed");
+		File.Delete(fixture.SolutionPath);
+
+		var gone = await Should.ThrowAsync<InvalidOperationException>(
+			() => manager.GetOrStartAsync(WorkspaceHints.From(RootedPath.Absolute(fixture.SolutionPath)), cancellationToken));
+		gone.Message.ShouldBe($"The solution no longer exists at {fixture.SolutionPath}.");
+	}
+
+	/// <summary>
 	/// A malformed argument names the argument, over the wire and through the whole stack rather than
 	/// in a unit test of the sentence.
 	/// <para>

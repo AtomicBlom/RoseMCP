@@ -51,7 +51,10 @@ public sealed record SignatureChangeResult : WorkspaceMutationResult
 
 	public int ResolvedDiagnosticCount { get; init; }
 
-	/// <summary>Errors in the solution that were there before the change and still are.</summary>
+	/// <summary>
+	/// Errors in the solution that were there before the change and still are. A project whose errors
+	/// read as a missing restore before the change is named in a notice instead.
+	/// </summary>
 	public int PreexistingErrorCount { get; init; }
 
 	public IReadOnlyList<string> ProjectsChecked { get; init; } = [];

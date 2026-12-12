@@ -363,19 +363,22 @@ public static class ServiceCollectionExtensions
 
 	/// <summary>
 	/// Picks the two facts about the calling session out of the request and makes them available for the
-	/// length of the call: the directory it lives in, out of <c>_meta</c>, and which session it is, from
-	/// the transport.
+	/// length of the call: the directory it lives in, out of <c>_meta</c> or, where the call carries none, from
+	/// the host's <see cref="BrokerOptions.CallerDirectory"/>; and which session it is, from the transport.
 	/// <para>
 	/// A filter rather than tool parameters, so no tool declares either and no tool can forget one -- the
 	/// same reasoning that puts attribution in one place. See <see cref="CallOrigin"/> for why the broker
 	/// needs telling which directory, and <see cref="CallSession"/> for what owning a live-app session
-	/// means.
+	/// means. The host's reader is asked here, once per call, so every path of one call is measured from one
+	/// directory however the session moves while it runs.
 	/// </para>
 	/// </summary>
 	private static IMcpServerBuilder WithCallOrigin(this IMcpServerBuilder builder) =>
 		builder.WithRequestFilters(filters => filters.AddCallToolFilter(next => async (context, cancellationToken) =>
 		{
-			using var origin = CallOrigin.Use(OriginDirectory(context.Params));
+			var standing = OriginDirectory(context.Params)
+				?? context.Server.Services?.GetService<IOptions<BrokerOptions>>()?.Value.CallerDirectory?.Invoke();
+			using var origin = CallOrigin.Use(standing);
 			var meta = context.Params?.Meta;
 			using var session = CallSession.Use(
 				context.Server.SessionId, CallSession.Of(context.Server.SessionId, meta), CallSession.Of(null, meta));
@@ -393,10 +396,13 @@ public static class ServiceCollectionExtensions
 
 		if (!value.TryGetValue(out string? directory) || string.IsNullOrWhiteSpace(directory)) return null;
 
-		// Fully qualified as well as real, because this is the base every relative path argument is
-		// measured from: a relative origin would be measured from the broker again, which is the thing
-		// sending it is for.
-		return Path.IsPathFullyQualified(directory) && Directory.Exists(directory) ? directory : null;
+		// Fully qualified, because this is the base every relative path argument is measured from: a
+		// relative origin would be measured from the broker again, which is the thing sending it is for.
+		// A directory that is gone is kept, because the session stands in it -- a worktree removed under
+		// it -- and the broker's own directory is somewhere the session is not: for a broker a relay
+		// started, the checkout the relay started in, whose copy of a file a relative write would land in.
+		// A call that needs a solution near a directory that is gone is told there is none.
+		return Path.IsPathFullyQualified(directory) ? directory : null;
 	}
 
 	/// <summary>

@@ -178,7 +178,11 @@ public sealed class WorkspaceManager(
 	/// <summary>Only call while holding <see cref="_gate"/>.</summary>
 	private async Task<WorkspaceWorker> GetOrStartUnderGateAsync(string solutionPath, CancellationToken cancellationToken)
 	{
-		if (_workers.TryGetValue(solutionPath, out var existing))
+		// Whether a worker had this open, which is what makes a missing file one that is gone rather than one that never
+		// was: a path the caller named, measured from where the session stands, may name nothing at all.
+		var hadWorker = _workers.TryGetValue(solutionPath, out var existing);
+
+		if (existing is not null)
 		{
 			if (existing.IsAlive) return existing;
 
@@ -194,7 +198,9 @@ public sealed class WorkspaceManager(
 
 		if (!File.Exists(solutionPath))
 		{
-			throw new InvalidOperationException($"The solution no longer exists at {solutionPath}.");
+			throw new InvalidOperationException(hadWorker
+				? $"The solution no longer exists at {solutionPath}."
+				: $"There is no solution or project at {solutionPath}.");
 		}
 
 		var worker = await StartAsync(solutionPath, cancellationToken);
@@ -780,11 +786,20 @@ public sealed class WorkspaceManager(
 					+ "a result carried, or workspace to name a solution, project or file by its path.");
 		}
 
+		// A session can stand in a directory that has gone -- a worktree removed under it. Nothing in or under it
+		// exists, so resolving from there walks up to whatever solution is above it, which for a worktree nested in
+		// its repository is the main checkout's: an answer from a copy of the code the session is not in. Every path
+		// under it is refused with that fact rather than resolved.
+		var origin = paths.Origin;
+		var originIsGone = !Directory.Exists(origin);
+
 		// The caller named it. A name that resolves to nothing is theirs to hear about, so nothing
 		// here is caught -- falling through to a guess would answer a different question than asked.
 		if (hints.Workspace is { } named)
 		{
 			RefuseAKeySentAsAPath(named);
+			if (originIsGone && SolutionResolver.IsUnder(named.Value, origin)) throw SessionDirectoryIsGone(origin);
+
 			return Resolved(named.Value);
 		}
 
@@ -806,8 +821,13 @@ public sealed class WorkspaceManager(
 		// an ambiguity about a path the caller actually named explains more than one about a directory.
 		AmbiguousSolutionException? ambiguity = null;
 
-		foreach (var (_, routed) in hints.Routable())
+		foreach (var (hint, routed) in hints.Routable())
 		{
+			// Only a file the call will create can be under a directory that has gone, and it is routed by the
+			// nearest directory that has not, which is above where the session stands.
+			var isUnderGoneOrigin = originIsGone && SolutionResolver.IsUnder(hint.Value, origin);
+			if (isUnderGoneOrigin) continue;
+
 			try
 			{
 				return Resolved(routed);
@@ -822,7 +842,12 @@ public sealed class WorkspaceManager(
 			}
 		}
 
-		var origin = paths.Origin;
+		if (originIsGone)
+		{
+			if (ambiguity is not null) throw ambiguity;
+
+			throw SessionDirectoryIsGone(origin);
+		}
 
 		try
 		{
@@ -836,10 +861,16 @@ public sealed class WorkspaceManager(
 		{
 			if (ambiguity is not null) throw ambiguity;
 
-			throw new McpException(
-				$"No solution or project was found near {origin}{OpenWorkspacesSuffix()}", exception);
+			throw new McpException($"No solution or project was found near {origin}{OpenWorkspacesSuffix()}", exception);
 		}
 	}
+
+	/// <summary>
+	/// The refusal for a call measured from a directory that does not exist. "Near" a directory that has gone would
+	/// read as a search that missed, when what the caller needs to hear is that where it stands names nothing.
+	/// </summary>
+	private McpException SessionDirectoryIsGone(string origin) =>
+		new($"This session stands in {origin}, a directory that does not exist, so it names no solution{OpenWorkspacesSuffix()}");
 
 	/// <summary>
 	/// Refuses a workspace key sent as the <c>workspace</c> argument.

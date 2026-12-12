@@ -159,6 +159,218 @@ public sealed class MemberEditImpactTests
 			"the error already there is the compiler's, which rose_diagnostics reports by default");
 		result.Notices.ShouldNotContain(notice => notice.Contains("compiles clean", StringComparison.Ordinal));
 		result.Notices.ShouldNotContain(notice => notice.Contains("error(s)", StringComparison.Ordinal));
+		result.Notices.ShouldContain(notice => notice.StartsWith("The error", StringComparison.Ordinal) && notice.EndsWith("in Library.", StringComparison.Ordinal),
+			"the count says how many, and this where");
+	}
+
+	/// <summary>
+	/// A project whose packages never restored has an error for every name it takes from them, and an edit there
+	/// adds one more that says nothing about the edit. Counted with the rest they bury the one an edit made, so
+	/// the project is named with its count instead, its errors neither introduced nor counted as already there --
+	/// and the real error in the other project is still counted, and said to be there.
+	/// </summary>
+	[Test]
+	public async Task Names_a_project_whose_errors_are_restores_rather_than_counting_them()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Broken.Uses", "public Gadget Third { get; } = new();") with
+		{
+			VerifyScope = VerifyScope.Solution,
+		});
+
+		result.Applied.ShouldBeTrue();
+		result.ProjectsChecked.ShouldBe(["App", "Broken"], ignoreOrder: true);
+		result.IntroducedDiagnostics.ShouldBeEmpty("an error in a project whose packages resolve to nothing is the restore's");
+		result.PreexistingErrorCount.ShouldBe(1, "App's own mistake, and none of Broken's");
+
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has errors that read as a missing restore", StringComparison.Ordinal)
+			&& notice.Contains("of them new", StringComparison.Ordinal));
+		result.Notices.ShouldContain("The error already there is in App.");
+		result.Notices.ShouldNotContain(notice => notice.Contains("compiles clean", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// A project that restored into artifacts/ shows no restore output to a probe looking in its obj/, and compiles
+	/// clean, so none of its errors are restore's: the using an edit leaves out there is reported as the edit's,
+	/// and
+	/// the import that fixes it is made.
+	/// </summary>
+	[Test]
+	public async Task A_clean_project_with_no_restore_output_found_still_owns_the_edits_missing_using()
+	{
+		using var fixture = FixtureSolution.Copy("ArtifactsOutput", "ArtifactsOutput.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		RestoreRunner.HasNoRestoreOutput(fixture.Path("ArtifactsOutput", "Lib", "Lib.csproj"))
+			.ShouldBeTrue("the restore output is under artifacts/, where the probe does not look");
+
+		const string Member = "public List<int> Values { get; } = [];";
+
+		var left = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member) with
+		{
+			ResolveUsings = false,
+			Apply = false,
+		});
+
+		left.IntroducedDiagnostics.ShouldContain(entry => entry.Id == "CS0246", string.Join(" | ", left.Notices));
+		left.Notices.ShouldNotContain(notice => notice.Contains("missing restore", StringComparison.Ordinal));
+
+		var resolved = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member));
+
+		resolved.Applied.ShouldBeTrue();
+		resolved.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", resolved.Notices));
+
+		var written = await File.ReadAllTextAsync(
+			fixture.Path("ArtifactsOutput", "Lib", "Numbers.cs"), TestContext.Current!.Execution.CancellationToken);
+
+		written.ShouldContain("using System.Collections.Generic;");
+	}
+
+	/// <summary>
+	/// A project whose package never restored, and whose code takes nothing from it, compiles clean. Its errors are
+	/// restore's only where they already were before the edit: decided after it, the name the edit left unresolved
+	/// would make the project restore's, and a misspelled name, which no import answers, would leave the answer as
+	/// the restore's rather than the edit's.
+	/// </summary>
+	[Test]
+	public async Task A_clean_project_with_no_restore_output_still_owns_the_edits_misspelled_name()
+	{
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", "public Widgte? First { get; }") with
+		{
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldContain(
+			entry => entry.Id == "CS0246" && entry.Project == "Lib", string.Join(" | ", result.Notices));
+		result.Notices.ShouldNotContain(notice => notice.Contains("missing restore", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// A missing restore explains a name that does not resolve and nothing else, so any other error an edit makes in
+	/// an unrestored project is the edit's: listed as introduced, not set aside with the errors already there.
+	/// </summary>
+	[Test]
+	public async Task An_error_a_missing_restore_does_not_explain_stays_the_edits()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Broken.Uses", "public int Count => \"text\";") with
+		{
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldContain(
+			entry => entry.Id == "CS0029" && entry.Project == "Broken", string.Join(" | ", result.Notices));
+
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has errors that read as a missing restore", StringComparison.Ordinal)
+			&& !notice.Contains(" new,", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// Errors set aside as restore's are set aside on both sides of an edit. Taking out a use of a package that never
+	/// restored resolves nothing the answer counted, so resolvedDiagnosticCount does not claim it.
+	/// </summary>
+	[Test]
+	public async Task Removing_an_error_set_aside_as_restores_resolves_nothing_counted()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, new MemberEditRequest
+		{
+			Kind = MemberEditKind.Delete,
+			Symbol = "Broken.Uses.Second",
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldBeEmpty();
+		result.ResolvedDiagnosticCount.ShouldBe(0, string.Join(" | ", result.Notices));
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has errors that read as a missing restore", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// One unresolved name already there makes a project whose package never restored read as restore's, and the
+	/// next edit there still owns the error it makes where an import answers it: the <c>List&lt;int&gt;</c> written
+	/// without its using is listed as introduced and imported, while a name nothing could import is set aside with
+	/// the one already there.
+	/// </summary>
+	[Test]
+	public async Task An_edit_in_a_restores_project_still_owns_a_name_an_import_answers()
+	{
+		using var fixture = FixtureSolution.Copy("AbsentAnalyzer", "AbsentAnalyzer.slnx");
+		var cancellationToken = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("AbsentAnalyzer", "Lib", "Widgets.cs"),
+			"namespace Lib;\n\npublic sealed class Widgets\n{\n\tpublic Widget? First { get; }\n}\n",
+			cancellationToken);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		const string Member = "public List<int> Values { get; } = [];";
+
+		var left = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member) with
+		{
+			ResolveUsings = false,
+			Apply = false,
+		});
+
+		left.IntroducedDiagnostics.ShouldContain(entry => entry.Id == "CS0246", string.Join(" | ", left.Notices));
+		left.Notices.ShouldContain(
+			notice => notice.StartsWith("Lib has errors that read as a missing restore", StringComparison.Ordinal)
+				&& notice.Contains("so its error is counted apart", StringComparison.Ordinal),
+			string.Join(" | ", left.Notices));
+
+		var unimportable = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", "public Gadget? Other { get; }") with
+		{
+			Apply = false,
+		});
+
+		unimportable.IntroducedDiagnostics.ShouldBeEmpty("a name nothing could import is the restore's");
+		unimportable.Notices.ShouldContain(notice => notice.Contains("2 errors, 1 of them new,", StringComparison.Ordinal));
+
+		var resolved = await EditAsync(session, Request(MemberEditKind.Add, "Lib.Numbers", Member));
+
+		resolved.Applied.ShouldBeTrue();
+		resolved.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", resolved.Notices));
+
+		var written = await File.ReadAllTextAsync(fixture.Path("AbsentAnalyzer", "Lib", "Numbers.cs"), cancellationToken);
+
+		written.ShouldContain("using System.Collections.Generic;");
+	}
+
+	/// <summary>
+	/// Only a name that does not resolve is set aside as restore's, and on both sides of an edit, so
+	/// introducedDiagnostics, preexistingErrorCount and resolvedDiagnosticCount cover the same errors. A type mismatch
+	/// already in a restore's project is counted as already there, as it would be anywhere else.
+	/// </summary>
+	[Test]
+	public async Task An_error_a_missing_restore_does_not_explain_is_counted_as_already_there()
+	{
+		using var fixture = FixtureSolution.Copy("Unrestored", "Unrestored.slnx");
+
+		await File.WriteAllTextAsync(
+			fixture.Path("Unrestored", "Broken", "Count.cs"),
+			"namespace Broken;\n\npublic static class Count\n{\n\tpublic static int Wrong() => \"text\";\n}\n",
+			TestContext.Current!.Execution.CancellationToken);
+
+		await using var session = await TestSession.OpenAsync(fixture);
+
+		var result = await EditAsync(session, Request(MemberEditKind.Add, "Broken.Uses", "public int Other => 1;") with
+		{
+			Apply = false,
+		});
+
+		result.IntroducedDiagnostics.ShouldBeEmpty(string.Join(" | ", result.Notices));
+		result.PreexistingErrorCount.ShouldBe(1, "Broken's type mismatch, and none of its unresolved names");
+		result.Notices.ShouldContain("The error already there is in Broken.");
+		result.Notices.ShouldContain(notice => notice.StartsWith("Broken has errors that read as a missing restore", StringComparison.Ordinal));
 	}
 
 	/// <summary>
@@ -245,7 +457,8 @@ public sealed class MemberEditImpactTests
 		next.PreexistingErrorCount.ShouldBeGreaterThan(0);
 		next.Notices.ShouldContain(
 			notice => notice.Contains("analyzer error", StringComparison.Ordinal)
-				&& notice.Contains("includeAnalyzers=true", StringComparison.Ordinal),
+				&& notice.Contains("includeAnalyzers=true", StringComparison.Ordinal)
+				&& notice.Contains(Path.Combine("Library", "Imports.cs"), StringComparison.OrdinalIgnoreCase),
 			string.Join(" | ", next.Notices));
 	}
 

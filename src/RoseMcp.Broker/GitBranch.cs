@@ -43,6 +43,16 @@ public static class GitBranch
 	public static string? CheckoutOf(string? directory) => FromCheckout(directory, (checkout, _) => checkout);
 
 	/// <summary>
+	/// Whether the checkout holding <paramref name="directory"/> is a linked worktree of its repository rather than the
+	/// repository's main checkout: one whose git directory names its repository's in a <c>commondir</c> file, which a
+	/// linked worktree's git directory has and a repository's own does not. A <c>.git</c> file says less than that, since
+	/// a submodule's checkout and one cloned with <c>--separate-git-dir</c> have one too and each is its repository's
+	/// main checkout. False where there is no checkout or it cannot be read.
+	/// </summary>
+	public static bool IsLinkedWorktree(string? directory) =>
+		FromCheckout(directory, (checkout, git) => File.Exists(Path.Combine(git, "commondir")) ? checkout : null) is not null;
+
+	/// <summary>
 	/// Finds the checkout holding <paramref name="directory"/> and reads <paramref name="read"/> from it: the
 	/// checkout's top directory, and its git directory.
 	/// </summary>

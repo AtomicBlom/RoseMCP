@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Takes its target framework through $(SolutionDir), as a repository's shared settings often do. A solution's
+    restore sets it; a project restored on its own has it only where the restore passes it. Restore ignores an
+    import it cannot find, so it is what the import sets that fails the restore without it: no target framework.
+  -->
+  <Import Project="$(SolutionDir)Shared.props" />
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

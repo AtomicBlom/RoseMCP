@@ -234,7 +234,46 @@ Read before adding a tool, adding a field to a result, or changing an error path
   its error count instead of listing them. The trimmed half stays one argument away (`includeProjects`,
   or naming the project), and neither is trimmed where it is a diff's baseline -- verification
   compares the whole solution before and after, and leaving a project out there hides what an edit
-  broke in it.
+  broke in it. What verification reports is held to the same rule: in a compiled project whose errors
+  were restore's before the edit (`DiagnosticsService.AreRestores`: a name that does not resolve, where
+  no restore output was found or the project's own restore failed, matched by path), the names that do
+  not resolve are named with their count, in neither `introducedDiagnostics` nor
+  `preexistingErrorCount`, because a type from a package that never restored is evidence about the
+  restore and not the edit. Asked of the errors before the edit, not after: a project with no packages,
+  or whose restore output is somewhere the probe does not look, compiles clean, and the first name an
+  edit leaves unresolved there would make it restore's, and a name the edit misspelled, which no
+  import answers, would leave the answer as the restore's. Of the new unresolved names, only those no
+  import would answer are set aside (`MissingImports.ImportWouldAnswerAsync`): one unresolved name
+  already there makes a project restore's, and the `List<int>` the next edit writes without its
+  `using` is still that edit's, listed, suggested and imported. Only those ids are set aside, on both sides of the edit, so
+  `introducedDiagnostics`, `preexistingErrorCount` and `resolvedDiagnosticCount` cover the same errors:
+  a type mismatch, or a member missing from a type that did resolve, is counted as any other error is,
+  in a restore's project or not. And the errors already there are said to be somewhere: a count alone
+  reads as breakage nobody can place, so a write names the projects holding them, and the files holding
+  the analyzer ones by path, since two files of one name are two files.
+- **A restore that one project failed is that project's reason.** A solution's restore stops at the
+  first project it cannot take -- a platform whose workload is not installed, `NETSDK1147` -- and
+  writes every other project nothing, though each restores on its own. Reported as the solution's
+  failure, that blocks every answer, names no project, and leaves the rest without their packages, so
+  their errors describe the missing restore rather than their code. So `RestoreRunner` restores on its
+  own each project the failed restore left stale or named on an error line -- the project that broke it
+  can hold an assets file newer than its inputs, and left out it is never tried and the restore reads
+  as a success -- and `restore.failed` lists the ones that fail that too; the reason then covers those
+  projects by name, as `MayAffectSomeProjects` unless they are every project, says the codes their
+  errors carry (warnings name codes too, and say nothing about why a restore failed), and any other
+  project with no restore output keeps the unrestored reason. Each runs as the solution's restore
+  would run it, from the solution's folder and with `SolutionDir` and its siblings set: a
+  `Directory.Build.props` built on `$(SolutionDir)` fails every project restored without them, and
+  the folder decides which `global.json` picks the SDK; a `;` or `,` in the solution's path is
+  escaped, since MSBuild's command line splits values on both. A failure no project accounts for -- a
+  package source that cannot be reached (`NU1301`), the solution file's own error, or no error line at
+  all -- fails every project alike, so the pass is not tried and it stays the solution's reason; so
+  does a project opened as the solution, which has no other restore to run. A project that cannot
+  restore fails the solution's restore on every load, so the pass is bounded: it passes over projects
+  `dotnet restore` writes nothing for (naming no SDK and no `PackageReference`) and stops at a time
+  budget. The budget must not pick the culprit, so the projects the errors name go first, the first
+  project tried has a restore's whole timeout, a restore the budget stops is not reached rather than
+  failed, and a restore that leaves any project unreached is no success.
 - **A fixer that declines is the same as no fixer.** `rose_list_code_fixes` dropped a diagnostic
   whose providers offered nothing from `fixes` and from `unfixableIds` both, so it disappeared from
   the answer entirely -- which is exactly what the second list exists to prevent. CS0103 is what

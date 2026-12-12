@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      A platform no SDK knows (NETSDK1139), which fails restore the way a workload that is not installed
+      (NETSDK1147) does: a solution restore stops at it and writes no other project anything either.
+    -->
+    <TargetFrameworks>net10.0;net10.0-nosuchplatform</TargetFrameworks>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

@@ -194,6 +194,12 @@ public sealed class WorkspaceRoutingTests
 	/// <summary>
 	/// A new file nothing encloses says nothing about the call, so the session's directory answers it,
 	/// as it does for an existing path with no solution near it.
+	/// <para>
+	/// Placed under <see cref="NowhereDirectory"/>, in folders not yet made, rather than in an empty folder
+	/// on disk. Routing walks up to the root, and every real folder has ancestors that can hold a project
+	/// from something else -- a developer's %TEMP% collects them -- which routing would rightly answer with
+	/// instead of the origin.
+	/// </para>
 	/// </summary>
 	[Test]
 	public void A_new_file_with_no_solution_above_it_falls_back_to_the_origin()
@@ -201,23 +207,10 @@ public sealed class WorkspaceRoutingTests
 		using var origin = FixtureSolution.Copy("Simple", "Simple.sln");
 		var manager = Manager(rootedAt: Path.GetDirectoryName(origin.SolutionPath)!);
 
-		var empty = Path.Combine(Path.GetTempPath(), "rosemcp-tests", $"empty-{Guid.NewGuid():N}");
-		Directory.CreateDirectory(empty);
+		var file = RootedPath.Absolute(Path.Combine(NowhereDirectory.Path(), "Made", "Later", "Thing.cs"));
 
-		try
-		{
-			var file = RootedPath.Absolute(Path.Combine(empty, "Made", "Thing.cs"));
-			var nowhere = RootedPath.Absolute(Path.Combine(NowhereDirectory.Path(), "Thing.cs"));
-
-			manager.WorkspaceFor(WorkspaceHints.ForNewFile(null, file)).ShouldBe(
-				origin.SolutionPath, StringCompareShould.IgnoreCase);
-			manager.WorkspaceFor(WorkspaceHints.ForNewFile(null, nowhere)).ShouldBe(
-				origin.SolutionPath, StringCompareShould.IgnoreCase);
-		}
-		finally
-		{
-			Directory.Delete(empty, recursive: true);
-		}
+		manager.WorkspaceFor(WorkspaceHints.ForNewFile(null, file)).ShouldBe(
+			origin.SolutionPath, StringCompareShould.IgnoreCase);
 	}
 
 	/// <summary>

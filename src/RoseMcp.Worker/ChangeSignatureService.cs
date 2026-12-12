@@ -1092,7 +1092,7 @@ public static class ChangeSignatureService
 		}
 
 		if (verification.HasNoErrors) yield return verification.Clean("The whole solution");
-		if (verification.PreexistingAdvice() is { } advice) yield return advice;
+		foreach (var line in verification.OthersErrors()) yield return line;
 
 		// A new or retyped parameter names a type, and the declaration's file is as likely to be
 		// missing the import for it as any other. This tool writes to files it was never pointed at,

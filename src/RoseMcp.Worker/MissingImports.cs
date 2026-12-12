@@ -108,6 +108,56 @@ public static class MissingImports
 	}
 
 	/// <summary>
+	/// Which of these errors an import would answer: each names something that did not bind, and a namespace its
+	/// file does not import yet holds a symbol of that name it could use.
+	/// <para>
+	/// Asked of the new unresolved names in a project whose errors already read as a missing restore, where it is
+	/// the line between the restore's error and the edit's. A type from a package that never restored is in no
+	/// namespace anything here can import, or only with a caveat -- a reference the project lacks -- and is the
+	/// restore's; <c>List&lt;int&gt;</c> written without its <c>using</c> is the edit's own however the project's
+	/// restore went, and has to stay where its suggestion and its automatic import come from. At most
+	/// <see cref="Looked"/> distinct names are looked up; an error past them is answered by none.
+	/// </para>
+	/// </summary>
+	/// <param name="solution">The solution as the edit leaves it.</param>
+	/// <param name="entries">The errors to ask about.</param>
+	/// <param name="cancellationToken">Cancels the lookups.</param>
+	public static async Task<IReadOnlySet<DiagnosticEntry>> ImportWouldAnswerAsync(
+		Solution solution,
+		IReadOnlyList<DiagnosticEntry> entries,
+		CancellationToken cancellationToken)
+	{
+		var answered = new HashSet<DiagnosticEntry>();
+		var looked = new Dictionary<string, bool>(StringComparer.Ordinal);
+		var snapshot = new WorkspaceSnapshot { Solution = solution, Revision = 0 };
+
+		foreach (var entry in entries)
+		{
+			if (!IsUnresolved(entry.Id)) continue;
+			if (entry.FilePath is not { Length: > 0 } path) continue;
+			if (await UnresolvedAtAsync(solution, path, entry.Line, entry.Column, cancellationToken) is not { } found) continue;
+
+			var key = $"{path}|{found.Name}";
+			if (!looked.TryGetValue(key, out var importable))
+			{
+				if (looked.Count >= Looked) continue;
+
+				var resolution = await NameResolver.ResolveAsync(
+					snapshot,
+					new ResolveNameRequest { Name = found.Name, FilePath = path, Use = found.Use, Receiver = found.Receiver },
+					cancellationToken);
+
+				importable = resolution.Candidates.Any(candidate => candidate.AlreadyInScope is null && candidate.Caveat is null);
+				looked[key] = importable;
+			}
+
+			if (importable) answered.Add(entry);
+		}
+
+		return answered;
+	}
+
+	/// <summary>
 	/// What to say about one name: the import where there is a single answer, the choice where
 	/// there are several, and nothing at all where the name is simply not written yet -- silence
 	/// being the honest report there, since a name that resolves to nothing is not an import

@@ -38,6 +38,19 @@ public sealed class BrokerOptions
 	public bool DefaultRootIsTheCaller { get; set; }
 
 	/// <summary>
+	/// Reads where the caller stands now, for a host whose one caller can move while the broker runs: a stdio broker,
+	/// whose client's session moves into a worktree it enters, or to a folder it is switched to, after starting the
+	/// broker somewhere else. Asked once for each call that carries no directory of its own, and that call is measured
+	/// from the answer, as a relayed call is from the directory its relay sends (<see cref="CallOrigin"/>); null, or
+	/// an answer of null, leaves the call to <see cref="DefaultWorkspaceRoot"/>.
+	/// <para>
+	/// A reader rather than a value, because the directory that matters is the one at the call: a broker that read it
+	/// once, when it started, answers every call after the session moves from a checkout the session has left.
+	/// </para>
+	/// </summary>
+	public Func<string?>? CallerDirectory { get; set; }
+
+	/// <summary>
 	/// Whether this broker has exactly one client for its whole life: true for a stdio broker, false for the
 	/// tray and an http server, whichever sessions reach them.
 	/// <para>

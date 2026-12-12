@@ -71,7 +71,8 @@ public sealed record PatternRewriteResult : WorkspaceMutationResult
 	public int ResolvedDiagnosticCount { get; init; }
 
 	/// <summary>
-	/// Errors in the projects checked that were there before the change and still are.
+	/// Errors in the projects checked that were there before the change and still are. A project whose
+	/// errors read as a missing restore before the change is named in a notice instead.
 	/// </summary>
 	public int PreexistingErrorCount { get; init; }
 

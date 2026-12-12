@@ -73,6 +73,120 @@ public sealed class WorkspaceHealthShapeTests
 		reason.Id.ShouldBe($"{ReasonKinds.Unrestored}:Legacy.Tests+1");
 	}
 
+	/// <summary>
+	/// A solution whose restore failed while every project but one restored on its own is not blocked as a whole:
+	/// the reason covers the project that failed, by name, and says what it failed on, so a workload that is not
+	/// installed reads as that project's problem rather than the solution's.
+	/// </summary>
+	[Test]
+	public async Task A_restore_that_failed_for_some_projects_covers_those_by_name(CancellationToken cancellationToken)
+	{
+		using var workspace = new AdhocWorkspace();
+
+		var report = await DescribeAsync(
+			workspace.CurrentSolution,
+			Path.Combine(Path.GetTempPath(), "Shop.slnx"),
+			[],
+			new RestoreReport
+			{
+				Ran = true,
+				Reason = "Ran.",
+				Succeeded = false,
+				Output = "Mobile.csproj:\nerror NETSDK1147: To build this project, the following workloads must be installed: android",
+				Unrestored = ["Mobile.csproj"],
+				Failed = ["Mobile.csproj"],
+			},
+			[],
+			revision: 1,
+			loadSeconds: 1,
+			cancellationToken);
+
+		var reason = report.Health.ShouldHaveSingleItem();
+		reason.Kind.ShouldBe(ReasonKinds.RestoreFailed);
+		reason.Effect.ShouldBe(HealthEffect.MayAffectSomeProjects);
+		reason.Projects.ShouldBe(["Mobile"]);
+		reason.Line.ShouldBe("Restore failed for 1 project (NETSDK1147): Mobile.");
+		report.DegradedReasons.ShouldHaveSingleItem().ShouldNotContain("Every other project", Case.Sensitive, "a project the pass did not try was not restored on its own");
+	}
+
+	/// <summary>
+	/// A project whose own restore failed is not the only kind left without packages: one naming no SDK is not
+	/// tried on its own, and one the pass ran out of time for is not tried at all. Each of those is covered by the
+	/// unrestored reason, by name, beside the restore-failed reason covering the project that failed, rather than
+	/// by nothing because a restore-failed reason fired first.
+	/// </summary>
+	[Test]
+	public async Task A_project_left_unrestored_beside_one_whose_restore_failed_is_covered_too(CancellationToken cancellationToken)
+	{
+		using var workspace = new AdhocWorkspace();
+
+		var report = await DescribeAsync(
+			workspace.CurrentSolution,
+			Path.Combine(Path.GetTempPath(), "Shop.slnx"),
+			[],
+			new RestoreReport
+			{
+				Ran = true,
+				Reason = "Ran.",
+				Succeeded = false,
+				Output = "Mobile.csproj:\nerror NETSDK1147: To build this project, the following workloads must be installed: android",
+				Unrestored = ["Mobile.csproj", "Legacy.csproj"],
+				Failed = ["Mobile.csproj"],
+			},
+			[],
+			revision: 1,
+			loadSeconds: 1,
+			cancellationToken);
+
+		report.Health.Select(reason => (reason.Kind, reason.Effect, string.Join(",", reason.Projects))).ShouldBe(
+		[
+			(ReasonKinds.RestoreFailed, HealthEffect.MayAffectSomeProjects, "Mobile"),
+			(ReasonKinds.Unrestored, HealthEffect.MayAffectSomeProjects, "Legacy"),
+		]);
+		report.Health[1].Line.ShouldBe("Besides the 1 project whose own restore failed, 1 project has no restore output: Legacy.csproj.");
+		report.DegradedReasons[1].ShouldContain("restore.reason says why they were not restored on their own.", Case.Sensitive);
+		report.DegradedReasons[1].ShouldNotContain("non-SDK", Case.Sensitive, "a project the budget did not reach names an SDK");
+	}
+
+	/// <summary>
+	/// Where every project the solution loaded failed its own restore, no answer escapes it, so the reason blocks
+	/// answers as a solution's failure does -- while still naming the projects, which is what it failed on.
+	/// </summary>
+	[Test]
+	public async Task A_restore_every_project_failed_blocks_answers(CancellationToken cancellationToken)
+	{
+		using var workspace = new AdhocWorkspace();
+		var solution = workspace.CurrentSolution.AddProject(ProjectInfo.Create(
+			ProjectId.CreateNewId(),
+			VersionStamp.Default,
+			"Mobile",
+			"Mobile",
+			LanguageNames.CSharp,
+			filePath: Path.Combine(Path.GetTempPath(), "Shop", "Mobile", "Mobile.csproj")));
+
+		var report = await DescribeAsync(
+			solution,
+			Path.Combine(Path.GetTempPath(), "Shop", "Shop.slnx"),
+			[],
+			new RestoreReport
+			{
+				Ran = true,
+				Reason = "Ran.",
+				Succeeded = false,
+				Output = "Mobile.csproj:\nerror NETSDK1147: To build this project, the following workloads must be installed: android",
+				Unrestored = ["Mobile.csproj"],
+				Failed = ["Mobile.csproj"],
+			},
+			[],
+			revision: 1,
+			loadSeconds: 1,
+			cancellationToken);
+
+		var reason = report.Health.First(reason => reason.Kind == ReasonKinds.RestoreFailed);
+		reason.Effect.ShouldBe(HealthEffect.BlocksAnswers);
+		reason.Projects.ShouldBe(["Mobile"]);
+	}
+
 	/// <summary>Each XAML reason is a kind of its own, covering only the projects it names.</summary>
 	[Test]
 	public void Xaml_reasons_cover_the_projects_they_name()
@@ -182,12 +296,18 @@ public sealed class WorkspaceHealthShapeTests
 			$"{reason.Kind} {reason.Effect} [{string.Join(",", reason.Projects)}] {reason.Text}";
 	}
 
-	/// <summary>A failed restore is about the NuGet errors it reported, each once, read from output as dotnet restore writes it.</summary>
+	/// <summary>
+	/// A failed restore is about the NuGet errors it reported, each once, read from output as dotnet restore writes
+	/// it. Not its warnings: a restore that succeeds writes those as readily, and a code that did not fail it would
+	/// key the reason to something it is not about.
+	/// </summary>
 	[Test]
 	public void A_failed_restore_is_about_its_nuget_error_codes()
 	{
 		const string Output = """
 			  Determining projects to restore...
+			D:\repo\App\App.csproj : warning NU1603: App depends on Some.Package (>= 1.0.0) but Some.Package 1.0.0 was not found.
+			C:\dotnet\sdk\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: The target framework 'net5.0' is out of support. [D:\repo\App\App.csproj]
 			D:\repo\Broken\Broken.csproj : error NU1301: Unable to load the service index for source https://nowhere.invalid/v3/index.json.
 			D:\repo\Broken\Broken.csproj : error NU1101: Unable to find package Missing.Package. No packages exist with this id in source(s): nowhere
 			D:\repo\App\App.csproj : error NU1301: Unable to load the service index for source https://nowhere.invalid/v3/index.json.

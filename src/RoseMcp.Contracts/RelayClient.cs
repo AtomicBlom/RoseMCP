@@ -19,8 +19,9 @@ public sealed record RelayClient
 	public required string Session { get; init; }
 
 	/// <summary>
-	/// The directory the client started the relay in. Claude Code starts a stdio server in the session's own
-	/// folder, so this names the session even where the client declares no roots.
+	/// The directory the session stood in when this was gathered: the client's own where it speaks for the
+	/// session, which moves into a worktree or another folder with it, else the one the client started the relay
+	/// in. It names the session even where the client declares no roots.
 	/// </summary>
 	public string? WorkingDirectory { get; init; }
 

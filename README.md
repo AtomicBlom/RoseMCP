@@ -237,7 +237,8 @@ is set, because this server reads and rewrites source anywhere it can reach.
 
 Register it as stdio and the two stop being alternatives. With a tray already running, a stdio server
 starts no workers of its own and relays to the tray, which owns them, so every session shares one
-warm worker per solution and still resolves a bare call against its own working directory.
+warm worker per solution and still resolves a bare call against the directory its session stands in,
+including a worktree it moved into after the server started.
 [Why that is the arrangement worth having](https://github.com/AtomicBlom/RoseMCP/wiki/Transports-and-the-tray),
 and what a RoseMCP window shows.
 

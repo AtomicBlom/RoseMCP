@@ -2,10 +2,11 @@
 
 **Decision.** Once its client has made its first request, the stdio relay posts what it knows of the
 session it serves to `POST /admin/relays/client`: the name it already sends as
-`_meta["rosemcp/session"]`, the directory the client started it in, the client's roots, the branch of
+`_meta["rosemcp/session"]`, the directory the session stands in, the client's roots, the branch of
 the first root, the client's process, the `clientInfo` name and version, `ROSE_AGENT_LABEL` from its
 environment, a hash of the tools the client holds and whether that is what the broker offers. It
-posts again after every reconnect and whenever any of it changes. The broker keeps one row per client
+posts again after every reconnect and whenever any of it changes, the session moving to another
+directory included. The broker keeps one row per client
 in `ConnectedClients`, read at `GET /admin/clients` and `GET /operator/clients`, with when the client
 connected, its last call and how many it has made. A client that reached the broker over http
 without a relay is listed unnamed.
@@ -25,11 +26,12 @@ read them from. The first listing or call starts the introduction and returns at
 detached, bounded by a read budget and by the relay's lifetime, ordered behind any introduction
 already under way, and it never throws. A request never waits on it and none fails for it.
 
-**Roots are asked for, and the working directory is the fallback.** The 2026-07-28 revision, which
+**Roots are asked for, and the session's directory is the fallback.** The 2026-07-28 revision, which
 Claude Code speaks, deprecates roots, and the SDK marks every part of them obsolete. A client that
 still declares them is asked, from outside any request, with a budget; one that declares none, or does
-not answer, is named by its working directory -- which is the folder a client starts a stdio server
-in, so the session is named either way. `roots/list_changed` has them asked for again.
+not answer, is named by the directory its session stands in, so the session is named either way --
+see [where a relayed session stands](a-relayed-session-stands-where-its-client-does.md).
+`roots/list_changed` has them asked for again.
 
 **The branch is read from the checkout's files, not asked of git.** The relay is in front of a session
 and must not hold it up or outlive it. A `HEAD` is a line long, a worktree's `.git` file names the

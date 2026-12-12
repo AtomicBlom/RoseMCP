@@ -22,6 +22,9 @@
   <ItemGroup>
     <!-- As a library, which is the whole point of this project existing. -->
     <ProjectReference Include="..\..\src\RoseMcp.LiveApp\RoseMcp.LiveApp.csproj" />
+    <!-- For ClientProcess, whose Windows half reads another process's memory and so is driven against real
+         processes here, which the unit suite does not start. -->
+    <ProjectReference Include="..\..\src\RoseMcp.Server\RoseMcp.Server.csproj" />
   </ItemGroup>
 
   <!-- A framework's diagnostics endpoint, compiled in as a framework compiles it, so the route a dropped-in

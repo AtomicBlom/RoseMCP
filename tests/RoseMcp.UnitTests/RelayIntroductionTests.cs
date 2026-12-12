@@ -134,6 +134,39 @@ public sealed class RelayIntroductionTests
 			.ShouldNotBeNullOrEmpty("the session that moved is introduced again from its new folder");
 	}
 
+	/// <summary>
+	/// An introduction the broker never took leaves it showing the folder before, so a session that moved is
+	/// introduced again at its next call rather than counted as introduced from where it now stands.
+	/// </summary>
+	[Test]
+	public async Task A_move_the_broker_was_not_told_of_is_told_at_the_next_call(CancellationToken cancellationToken)
+	{
+		using var root = new TemporaryDirectory();
+		var started = Directory.CreateDirectory(Path.Combine(root.Path, "scratch")).FullName;
+		var moved = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		var standing = started;
+
+		await using var broker = new FakeBroker([FakeBroker.ReadOnly("probe_read")], Instructions, Commit('a'));
+		var upstream = new FakeUpstream(broker);
+		var directory = SessionDirectory.Following(started, () => standing);
+		await using var relay = await TrayRelay.ConnectAsync(upstream, directory, NullLoggerFactory.Instance, Patience, cancellationToken);
+		await using var front = await RelayFront.OpenAsync(relay, RelayFront.Options("claude-code", "2.1.300"), cancellationToken);
+
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+		(await FirstAsync(upstream, cancellationToken)).Client.WorkingDirectory.ShouldBe(started);
+
+		upstream.IntroductionsFail = true;
+		standing = moved;
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+		await UntilAsync(() => upstream.FailedIntroductions > 0, cancellationToken);
+
+		upstream.IntroductionsFail = false;
+		await front.Agent.CallToolAsync("probe_read", cancellationToken: cancellationToken);
+
+		(await NextAsync(upstream, reached => reached.Client.WorkingDirectory == moved, cancellationToken)).Client.Session
+			.ShouldNotBeNullOrEmpty("the broker still shows the folder before the move, so the next call says where the session is");
+	}
+
 	/// <summary>What the relay knows before its client has asked anything: its folder, its label and its client's process.</summary>
 	[Test]
 	public async Task The_facts_from_the_machine_are_known_before_the_client_speaks(CancellationToken cancellationToken)
@@ -158,6 +191,17 @@ public sealed class RelayIntroductionTests
 
 	private static Task<(FakeBroker? Broker, RelayClient Client)> FirstAsync(FakeUpstream upstream, CancellationToken cancellationToken) =>
 		NextAsync(upstream, _ => true, cancellationToken);
+
+	private static async Task UntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+	{
+		var deadline = DateTime.UtcNow + Patience;
+		while (!condition())
+		{
+			if (DateTime.UtcNow > deadline) throw new ShouldAssertException("Timed out waiting for the relay.");
+
+			await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
+		}
+	}
 
 	private static async Task<(FakeBroker? Broker, RelayClient Client)> NextAsync(
 		FakeUpstream upstream,

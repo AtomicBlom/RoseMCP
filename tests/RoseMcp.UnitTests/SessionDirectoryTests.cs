@@ -1,10 +1,12 @@
+using Microsoft.Extensions.Logging;
+
 using RoseMcp.Server;
 
 namespace RoseMcp.UnitTests;
 
 /// <summary>
-/// Where a relayed session stands: the client's own directory, followed for the whole session where it spoke for the
-/// session when the relay started, and otherwise the directory the relay was started in.
+/// Where a stdio session stands: the client's own directory, followed for the whole session where it spoke for the
+/// session when the process started, and otherwise the directory the process was started in.
 /// </summary>
 public sealed class SessionDirectoryTests
 {
@@ -34,17 +36,58 @@ public sealed class SessionDirectoryTests
 	public void A_client_in_a_worktree_of_the_relays_repository_is_followed()
 	{
 		using var root = new TemporaryDirectory();
-		var main = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
-		var linked = Directory.CreateDirectory(Path.Combine(main, ".git", "worktrees", "card")).FullName;
-		File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
+		var repository = Repository.Create(root.Path);
+		var worktree = repository.Worktree("card");
 
-		var worktree = Directory.CreateDirectory(Path.Combine(main, ".claude", "worktrees", "card")).FullName;
-		File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {linked}\n");
-
-		var directory = SessionDirectory.Following(main, () => worktree);
+		var directory = SessionDirectory.Following(repository.Main, () => worktree);
 
 		directory.FollowsClient.ShouldBeTrue();
 		directory.Current.ShouldBe(worktree);
+		directory.Reason.ShouldContain("linked worktree", Case.Sensitive);
+
+		var nested = repository.Worktree("nested", underMain: true);
+		SessionDirectory.Following(repository.Main, () => nested).FollowsClient.ShouldBeTrue("a worktree inside the main checkout is a checkout of its own");
+	}
+
+	/// <summary>
+	/// A project opened on a worktree of its own runs its sessions in other worktrees of the same repository, and a
+	/// client standing in one of those is followed as from the main checkout.
+	/// </summary>
+	[Test]
+	public void A_client_in_another_worktree_of_the_relays_repository_is_followed()
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Repository.Create(root.Path);
+		var project = repository.Worktree("project");
+		var session = repository.Worktree("card");
+
+		var directory = SessionDirectory.Following(project, () => session);
+
+		directory.FollowsClient.ShouldBeTrue();
+		directory.Current.ShouldBe(session);
+	}
+
+	/// <summary>
+	/// An editor launched from a repository's main checkout that starts its server in a worktree chose the worktree:
+	/// following the editor would send every call from the main checkout, the same failure as never following a
+	/// session into its worktree, turned around.
+	/// </summary>
+	[Test]
+	public void A_client_in_the_main_checkout_of_a_relay_started_in_a_worktree_is_not_followed()
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Repository.Create(root.Path);
+		var worktree = repository.Worktree("card");
+		var standing = repository.Main;
+
+		var directory = SessionDirectory.Following(worktree, () => standing);
+
+		directory.FollowsClient.ShouldBeFalse();
+		directory.Current.ShouldBe(worktree);
+		directory.Reason.ShouldContain("main checkout", Case.Sensitive);
+
+		standing = repository.Worktree("other");
+		directory.Current.ShouldBe(worktree, "a session not followed at the start is not followed later");
 	}
 
 	/// <summary>
@@ -77,31 +120,43 @@ public sealed class SessionDirectoryTests
 		var workspace = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
 		Directory.CreateDirectory(Path.Combine(workspace, ".git"));
 		var install = Directory.CreateDirectory(Path.Combine(root.Path, "Editor")).FullName;
+		var elsewhere = Directory.CreateDirectory(Path.Combine(root.Path, "Downloads")).FullName;
 		var standing = install;
 
 		var directory = SessionDirectory.Following(workspace, () => standing);
 		directory.FollowsClient.ShouldBeFalse();
 
-		standing = workspace;
-		directory.Current.ShouldBe(workspace);
+		standing = elsewhere;
+		directory.Current.ShouldBe(workspace, "the editor moved, and the session did not move with it");
 		SessionDirectory.Following(workspace, () => null).FollowsClient.ShouldBeFalse("a directory that cannot be read speaks for nothing");
 	}
 
-	/// <summary>A followed directory that is gone, or cannot be read, leaves the session where its relay started rather than nowhere.</summary>
+	/// <summary>
+	/// A followed directory that is gone -- a worktree removed under the session -- or that can no longer be read
+	/// leaves the session where it last stood, not where its relay started: the broker then says there is no solution
+	/// near a directory that does not exist, where the relay's directory would answer from the main checkout.
+	/// </summary>
 	[Test]
-	public void A_followed_directory_that_is_gone_falls_back_to_where_the_relay_started()
+	public void A_followed_directory_that_is_gone_keeps_the_session_where_it_last_stood()
 	{
 		using var root = new TemporaryDirectory();
 		var started = Directory.CreateDirectory(Path.Combine(root.Path, "Shop")).FullName;
+		var worktree = Directory.CreateDirectory(Path.Combine(root.Path, "card")).FullName;
 		string? standing = started;
 
 		var directory = SessionDirectory.Following(started, () => standing);
 
-		standing = Path.Combine(root.Path, "removed");
-		directory.Current.ShouldBe(started);
+		standing = worktree;
+		directory.Current.ShouldBe(worktree);
+
+		Directory.Delete(worktree);
+		directory.Current.ShouldBe(worktree, "the worktree was removed while the session stood in it");
 
 		standing = null;
-		directory.Current.ShouldBe(started);
+		directory.Current.ShouldBe(worktree, "nothing could be read, so nothing says the session moved");
+
+		standing = Path.Combine(root.Path, "never-was");
+		directory.Current.ShouldBe(worktree);
 	}
 
 	[Test]
@@ -111,5 +166,79 @@ public sealed class SessionDirectoryTests
 
 		directory.FollowsClient.ShouldBeFalse();
 		directory.Current.ShouldBe(Path.GetTempPath());
+	}
+
+	/// <summary>
+	/// A session answered from the wrong checkout is diagnosed from the log, so what was decided is said once, with
+	/// the process that was found, where it stood, where the process started and why.
+	/// </summary>
+	[Test]
+	public void What_was_decided_is_logged_with_the_client_and_the_reason()
+	{
+		using var root = new TemporaryDirectory();
+		var repository = Repository.Create(root.Path);
+		var worktree = repository.Worktree("card");
+		var logger = new Lines();
+
+		SessionDirectory.Following(worktree, () => repository.Main, "claude (1717)").Log(logger);
+
+		var line = logger.Written.ShouldHaveSingleItem();
+		line.ShouldContain("stays where it was started", Case.Sensitive);
+		line.ShouldContain("claude (1717)", Case.Sensitive);
+		line.ShouldContain(repository.Main, Case.Insensitive);
+		line.ShouldContain(worktree, Case.Insensitive);
+		line.ShouldContain("main checkout", Case.Sensitive);
+	}
+
+	/// <summary>A repository on disk as git lays it out: a main checkout, and worktrees whose <c>.git</c> files name it.</summary>
+	private sealed class Repository
+	{
+		private readonly string _root;
+
+		private Repository(string root, string main)
+		{
+			_root = root;
+			Main = main;
+		}
+
+		public string Main { get; }
+
+		public static Repository Create(string root)
+		{
+			var main = Directory.CreateDirectory(Path.Combine(root, "Shop")).FullName;
+			Directory.CreateDirectory(Path.Combine(main, ".git"));
+
+			return new Repository(root, main);
+		}
+
+		/// <summary>
+		/// A linked worktree: beside the main checkout, as a worktrees folder holds one, or under it, as
+		/// <c>.claude/worktrees</c> does.
+		/// </summary>
+		public string Worktree(string name, bool underMain = false)
+		{
+			var linked = Directory.CreateDirectory(Path.Combine(Main, ".git", "worktrees", name)).FullName;
+			File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
+
+			var parent = underMain ? Path.Combine(Main, ".claude", "worktrees") : Path.Combine(_root, "worktrees");
+			var worktree = Directory.CreateDirectory(Path.Combine(parent, name)).FullName;
+			File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {linked}\n");
+
+			return worktree;
+		}
+	}
+
+	/// <summary>Every line written, formatted as the file sink writes it.</summary>
+	private sealed class Lines : ILogger
+	{
+		public List<string> Written { get; } = [];
+
+		public IDisposable? BeginScope<TState>(TState state)
+			where TState : notnull => null;
+
+		public bool IsEnabled(LogLevel logLevel) => true;
+
+		public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+			Written.Add(formatter(state, exception));
 	}
 }

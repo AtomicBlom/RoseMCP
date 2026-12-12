@@ -112,11 +112,18 @@ Read before changing how a call picks its workspace: `SolutionResolver`, `Worksp
   then names a checkout the session has left, with every consequence of the rule above: a relative
   path resolves into the main checkout, a bare call loads the main checkout's solution, and results
   come back relative to it. `SessionDirectory` reads the client's process directory on every call,
-  where that directory spoke for the session when the relay started (the relay's own, or another
-  checkout of the same repository), and otherwise keeps the relay's. An editor host's process
-  directory says nothing about its session, and a client that started the relay in another folder of
-  its own checkout chose that folder, which is why the relay decides whether to follow rather than
-  always following. See [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md).
+  where that directory spoke for the session when the stdio process started (its own, or a linked
+  worktree of the same repository), and otherwise keeps the directory the process started in. An
+  editor host's process directory says nothing about its session; a client that started the process
+  in another folder of its own checkout chose that folder; and a client standing in a main checkout
+  that started it in a worktree chose the worktree -- which is why the decision is made rather than
+  always following, and why a main checkout is never followed out of a worktree. It holds for the
+  stdio broker hosted in-process as much as for a relay: that host reads the same `SessionDirectory`
+  through `BrokerOptions.CallerDirectory`, once per call. A followed directory that has gone keeps the
+  session where it last stood, and the broker keeps an origin that does not exist rather than
+  dropping it for its own directory, which for a broker a relay started is the checkout the relay
+  started in; the call is told there is no solution near a directory that does not exist. See
+  [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md).
 - **The hop to a worker or a live-app host is absolute-only, and they refuse a relative path.** A
   worker resolves one against its own working directory, which is its solution's root: the right
   answer for the call it was given and the wrong one for a call it should never have received, since

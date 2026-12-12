@@ -279,6 +279,7 @@ public sealed class TrayRelay : IAsyncDisposable
 				upstream, tray, hello?.Instance, ToolSurface.Of(tools, tray.ServerInstructions), directory, session, loggerFactory);
 
 			relay._retries.Learn(tools);
+			directory.Log(relay._logger);
 			relay.SayIfAnotherBuild(tray);
 			relay.SayIfAnotherProtocol(hello);
 
@@ -349,8 +350,8 @@ public sealed class TrayRelay : IAsyncDisposable
 			cancellationToken);
 
 	/// <summary>
-	/// Forwards one call, adding the directory this session was started in and the name it serves under, and
-	/// changing nothing else.
+	/// Forwards one call, adding the directory its session stands in at that call and the name it serves under,
+	/// and changing nothing else.
 	/// <para>
 	/// A fact, not a conclusion, and that distinction is the whole of it. This used to resolve the
 	/// working directory to a solution and write the answer into the <c>workspace</c> argument, which
@@ -462,7 +463,7 @@ public sealed class TrayRelay : IAsyncDisposable
 			}
 
 			var client = await _introduction.GatherAsync(held, string.Equals(held, offered, StringComparison.Ordinal), bounded.Token);
-			await _upstream.IntroduceAsync(client, bounded.Token);
+			if (await _upstream.IntroduceAsync(client, bounded.Token)) _introduction.Delivered(client);
 		}
 		catch (Exception exception)
 		{

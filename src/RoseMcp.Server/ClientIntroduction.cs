@@ -54,7 +54,7 @@ public sealed class ClientIntroduction
 
 	private IReadOnlyList<string> _roots = [];
 
-	/// <summary>The directory the latest gathering named the session by. Guarded by <see cref="_gate"/>.</summary>
+	/// <summary>The directory the broker last took as naming the session (<see cref="Delivered"/>). Guarded by <see cref="_gate"/>.</summary>
 	private string? _introducedDirectory;
 
 	/// <param name="session">The name the relay sends with every call, which ties the calls to what this says.</param>
@@ -162,11 +162,6 @@ public sealed class ClientIntroduction
 		var process = _process.Value;
 		var directory = _directory.Current;
 
-		lock (_gate)
-		{
-			_introducedDirectory = directory;
-		}
-
 		return new RelayClient
 		{
 			Session = _session,
@@ -181,6 +176,19 @@ public sealed class ClientIntroduction
 			HeldTools = heldTools,
 			ToolsCurrent = toolsCurrent,
 		};
+	}
+
+	/// <summary>
+	/// Records that the broker holds <paramref name="introduced"/>, once it has taken it, so <see cref="Moved"/> measures
+	/// from the folder the broker shows. Recorded only after the broker took it: an introduction that failed leaves the
+	/// broker showing the folder before it, and a session that moved is then introduced again at its next call.
+	/// </summary>
+	public void Delivered(RelayClient introduced)
+	{
+		lock (_gate)
+		{
+			_introducedDirectory = introduced.WorkingDirectory;
+		}
 	}
 
 	/// <summary>A root's URI as a local path where it is a file URI, else as the client wrote it.</summary>
@@ -212,7 +220,7 @@ public sealed class ClientIntroduction
 		}
 		catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
 		{
-			_logger.LogDebug(exception, "The client did not say its roots, so its session is named by the directory it started in.");
+			_logger.LogDebug(exception, "The client did not say its roots, so its session is named by the directory it stands in.");
 			return null;
 		}
 #pragma warning restore MCP9005

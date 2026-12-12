@@ -75,8 +75,23 @@ as building it, and nothing here makes that safer. Only open repositories you wo
   for the person to every other agent on the machine. A note to the one unnamed client -- every client with
   neither a relay nor a transport session of its own -- is refused, since it would reach whichever of them called
   next. Notes are held in the broker's memory and gone when it restarts.
-- **A stdio session relays to a running tray** on loopback, sending the directory its client started in
-  and nothing else. Setting `ROSEMCP_TOKEN` currently stops that relay without saying so (#213).
+- **A stdio session relays to a running tray** on loopback, sending with each call the directory its session
+  stands in and an id the relay minted for itself, and, once its client has spoken, an introduction: folder,
+  roots, branch, the client's process and name, and `ROSE_AGENT_LABEL`. Setting `ROSEMCP_TOKEN` currently
+  stops that relay without saying so (#213).
+- **A stdio process reads its client's current directory out of the client's process.** It is how a session
+  that moved into a worktree is measured from the worktree (see
+  [the decision](../decisions/a-relayed-session-stands-where-its-client-does.md)), and a relay and the
+  in-process stdio broker do it alike. On Linux it reads `/proc/<id>/cwd`. On Windows it opens the client with
+  `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` and reads the client's memory: the address of its process
+  parameters block from its PEB, the current-directory string header in that block, and the string the header
+  describes, then closes the handle. That is acceptable because of what bounds it. The process read is the one
+  that started this one -- its parent, past any shell -- and never one a request names. Its owner is the user
+  this process runs as, who can already read that memory, as can anything running as them; a process the user
+  cannot open, another user's or an elevated one, is not read, and the session stays where the process
+  started. The read is read-only and follows fixed offsets, so nothing in the client chooses what else is read.
+  What comes out is a directory path, used only where it speaks for the session: to measure the session's
+  relative paths and to name the session to the broker, as any relay's directory already was.
 
 ## What decides which code runs
 

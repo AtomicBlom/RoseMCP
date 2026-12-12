@@ -4,9 +4,12 @@
 its client's process stands in at that call, read from the process: `/proc/<id>/cwd` on Linux, and on
 Windows the current directory in the process's parameters block. It is followed only where it speaks
 for the session, which the relay decides once, when it starts: the client's directory then was the
-relay's own, or another checkout of the same repository. Otherwise the directory the client started the
-relay in names the session throughout, as before. `SessionDirectory` holds the rule; a directory that
-cannot be read, or no longer exists, falls back to where the relay started.
+relay's own, or a linked worktree of the same repository. Otherwise the directory the client started the
+relay in names the session throughout, as before. A followed directory that cannot be read, or no
+longer exists, keeps the session where it was last read standing. `SessionDirectory` holds the rule, and
+a stdio broker hosted in the same process -- with no tray, under `--no-relay`, or off Windows -- follows it too,
+through `BrokerOptions.CallerDirectory`. The relay says in its log, once, whether it follows its client,
+which process it found, where that stood, and why.
 
 **The failure it prevents.** A client starts its stdio servers once, and its session can move
 afterwards. Claude Code moves into a worktree it enters, and into a folder the person switches the
@@ -30,11 +33,23 @@ from its configuration, and its own process directory is wherever the editor was
 it would send every call from the editor's install folder, or from a repository the editor happened to
 be launched in rather than the one it has open. A client whose directory was the relay's at the start
 is one that started the relay where it stood, so its directory is its session's. A client standing in
-another checkout of the relay's repository is the desktop case: a worktree of the project its servers
-were started in. The same repository is not enough: a client in the relay's own checkout that started
-the relay in another folder of it -- a test runner starting a server in a fixture -- chose that folder.
-Anything else is left alone, because a wrong directory is a confident answer from the wrong
-compilation, where the relay's directory is at worst one the session started in.
+a linked worktree of the relay's repository is the desktop case: a worktree made for the session, of
+the project its servers were started in. A linked worktree is made for a piece of work, so a process
+standing in one stands there for it. A main checkout is not: an editor launched from one that starts
+its servers in a worktree chose the worktree, and following it would send every call from the main
+checkout -- the failure above, turned around. The same repository is not enough either: a client in
+the relay's own checkout that started the relay in another folder of it -- a test runner starting a
+server in a fixture -- chose that folder. Anything else is left alone, because a wrong directory is a
+confident answer from the wrong compilation, where the relay's directory is at worst one the session
+started in.
+
+**Why a directory that has gone is kept.** A worktree can be removed while a session stands in it.
+Falling back to where the relay started then sends every call from the main checkout, without saying
+so, and a relative write lands in the main checkout's copy of the file. Keeping the last directory sends
+the calls from where the session last stood, and the broker keeps an origin that does not exist rather
+than replacing it with its own directory -- which, for a broker a relay started, is the checkout the
+relay started in. A call that needs a solution there is told none is near a directory that does not
+exist, which is the truth and says what to do.
 
 **Alternatives that lost.**
 
@@ -43,13 +58,18 @@ compilation, where the relay's directory is at worst one the session started in.
   would be a fact about this session, but they cannot help its first call, or a relative path, and a
   session that has moved would have its old workspace held up as the answer.
 - *Follow the client's directory whatever it is.* Wrong for every editor host, as above.
+- *Follow any other checkout of the relay's repository.* Wrong for an editor standing in a main
+  checkout that starts its servers in a worktree, as above.
+- *Fall back to where the relay started when the directory is gone.* Answers from the main checkout
+  with nothing in the answer saying so, as above.
 - *Decide afresh at every call whether to follow.* A session that moved to an unrelated folder would
   stop being followed exactly when following matters.
 - *Ask the client.* No field in the protocol carries a session's directory other than roots, and
   Claude Code sends none.
 
 **What it costs.** Reading another process's directory on Windows reads its memory through two fixed
-offsets, which every 64-bit Windows shares on x64 and ARM64 alike. A 32-bit client under WOW64 keeps
+offsets, which every 64-bit Windows shares on x64 and ARM64 alike; the
+[security model](../debug/security-model.md) says what bounds that. A 32-bit client under WOW64 keeps
 its directory in a 32-bit block, so it is not read, and neither is anything on a platform with no
-`/proc` and no `ntdll`; both fall back to the relay's directory. The read is a few system calls,
-made once per call, and once more to decide whether the introduction the broker holds is stale.
+`/proc` and no `ntdll`; both stay where the relay started. The read is a few system calls, made once
+per call, and the same read decides whether the introduction the broker holds is stale.

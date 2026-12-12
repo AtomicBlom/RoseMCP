@@ -178,7 +178,11 @@ public sealed class WorkspaceManager(
 	/// <summary>Only call while holding <see cref="_gate"/>.</summary>
 	private async Task<WorkspaceWorker> GetOrStartUnderGateAsync(string solutionPath, CancellationToken cancellationToken)
 	{
-		if (_workers.TryGetValue(solutionPath, out var existing))
+		// Whether a worker had this open, which is what makes a missing file one that is gone rather than one that never
+		// was: a path the caller named, measured from where the session stands, may name nothing at all.
+		var hadWorker = _workers.TryGetValue(solutionPath, out var existing);
+
+		if (existing is not null)
 		{
 			if (existing.IsAlive) return existing;
 
@@ -194,7 +198,9 @@ public sealed class WorkspaceManager(
 
 		if (!File.Exists(solutionPath))
 		{
-			throw new InvalidOperationException($"The solution no longer exists at {solutionPath}.");
+			throw new InvalidOperationException(hadWorker
+				? $"The solution no longer exists at {solutionPath}."
+				: $"There is no solution or project at {solutionPath}.");
 		}
 
 		var worker = await StartAsync(solutionPath, cancellationToken);
@@ -836,8 +842,12 @@ public sealed class WorkspaceManager(
 		{
 			if (ambiguity is not null) throw ambiguity;
 
+			// A session can stand in a directory that has gone -- a worktree removed under it -- and is told so, since
+			// "near" a directory that does not exist reads as a search that missed.
+			var gone = Directory.Exists(origin) ? string.Empty : ", a directory that does not exist";
+
 			throw new McpException(
-				$"No solution or project was found near {origin}{OpenWorkspacesSuffix()}", exception);
+				$"No solution or project was found near {origin}{gone}{OpenWorkspacesSuffix()}", exception);
 		}
 	}
 

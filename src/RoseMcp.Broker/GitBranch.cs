@@ -43,6 +43,14 @@ public static class GitBranch
 	public static string? CheckoutOf(string? directory) => FromCheckout(directory, (checkout, _) => checkout);
 
 	/// <summary>
+	/// Whether the checkout holding <paramref name="directory"/> is a linked worktree of its repository -- one whose
+	/// <c>.git</c> is a file naming a git directory -- rather than the repository's main checkout; false where there is
+	/// no checkout or its <c>.git</c> cannot be followed.
+	/// </summary>
+	public static bool IsLinkedWorktree(string? directory) =>
+		FromCheckout(directory, (checkout, _) => File.Exists(Path.Combine(checkout, ".git")) ? checkout : null) is not null;
+
+	/// <summary>
 	/// Finds the checkout holding <paramref name="directory"/> and reads <paramref name="read"/> from it: the
 	/// checkout's top directory, and its git directory.
 	/// </summary>

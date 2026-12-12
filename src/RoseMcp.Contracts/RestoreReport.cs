@@ -11,7 +11,11 @@ public sealed record RestoreReport
 	/// <summary>Null when restore did not run, so a skipped restore never reads as a failure.</summary>
 	public bool? Succeeded { get; init; }
 
-	/// <summary>Tail of the restore output, present only on failure.</summary>
+	/// <summary>
+	/// Tail of the restore output, present only on failure. Where projects were restored on their own after the
+	/// solution's restore failed, the end of what each that failed printed, then the solution's own, held under a few
+	/// thousand characters with any section left out named.
+	/// </summary>
 	public string? Output { get; init; }
 
 	/// <summary>
@@ -32,4 +36,26 @@ public sealed record RestoreReport
 	/// </para>
 	/// </summary>
 	public IReadOnlyList<string> Unrestored { get; init; } = [];
+
+	/// <summary>
+	/// The projects whose own restore failed, by file name, once the solution's had.
+	/// <para>
+	/// A solution's restore stops at the first project it cannot take -- one targeting a platform whose workload is
+	/// not installed fails it with <c>NETSDK1147</c> -- and leaves every other project behind it unrestored, though
+	/// each restores on its own. So when the solution's restore fails, each project it left stale, and each one its
+	/// errors name, is restored on its own, the named ones first, and only those that fail that too are listed here.
+	/// A project <c>dotnet restore</c> writes nothing for -- naming no SDK and no <c>PackageReference</c> -- is not
+	/// tried unless an error names it, and the pass stops at a time budget, a restore the budget stops being not
+	/// reached rather than failed; <see cref="Reason"/> says which those were, and any of them with no restore output
+	/// is in <see cref="Unrestored"/> rather than here.
+	/// </para>
+	/// <para>
+	/// Empty where the solution's restore succeeded, where every project tried then restored on its own (and
+	/// <see cref="Succeeded"/> is true unless the budget left one unreached), and where the solution's restore failed
+	/// on something no project accounts for -- a package source that could not be reached, an error in the solution
+	/// file itself, or no error line at all -- or was a project's own restore, since then the failure belongs to the
+	/// solution rather than to any project in it.
+	/// </para>
+	/// </summary>
+	public IReadOnlyList<string> Failed { get; init; } = [];
 }

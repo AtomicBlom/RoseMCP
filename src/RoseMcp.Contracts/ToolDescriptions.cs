@@ -1016,8 +1016,8 @@ public static class ToolDescriptions
 		nothing, and it refuses a path that already exists rather than overwriting it. Pass just the
 		declarations and a file-scoped namespace is added; pass a whole file and its own namespace is
 		kept, with a notice when that disagrees with the folder, since IDE0130 is a build error where it
-		is turned up. It says which project claimed the file -- loudly when that project lists the files
-		it compiles rather than globbing them, because then the file exists, looks compiled, and is not.
+		is turned up. It says which project claimed the file -- loudly when that project's build leaves it
+		out, because then the file exists, looks compiled, and is not, and the workspace leaves it out.
 		""";
 
 	public const string ReplaceDocComment = """

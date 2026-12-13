@@ -68,6 +68,12 @@ public sealed class DiskSynchronizer
 	private readonly HashSet<string> _excludedByBuild = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
+	/// Which source files each project compiles, from the evaluation the solution loaded with: what decides whether
+	/// a file appearing in a project's folder joins it, and which of a multi-targeted project's compilations it joins.
+	/// </summary>
+	public SourceItems Sources { get; private set; } = SourceItems.None;
+
+	/// <summary>
 	/// Whether any project in the loaded solution could not be evaluated, so what it imports is unknown.
 	/// </summary>
 	private bool _anyUnevaluated;
@@ -112,6 +118,7 @@ public sealed class DiskSynchronizer
 		_globs.Clear();
 		_declined.Clear();
 		_excludedByBuild.Clear();
+		Sources = inputs.Sources;
 
 		foreach (var project in solution.Projects)
 		{
@@ -248,7 +255,7 @@ public sealed class DiskSynchronizer
 
 		var update = new DiskTrackerUpdate();
 		var added = new List<string>();
-		var notInTheBuild = new List<string>();
+		var notInTheBuild = new List<NewFileResult.Outside>();
 
 		foreach (var path in Untracked(solution, cancellationToken))
 		{
@@ -262,14 +269,19 @@ public sealed class DiskSynchronizer
 			var owners = Owners(solution, path);
 			if (owners.Count == 0) continue;
 
-			if (!Globs(owners[0]) && !Lists(owners[0], path))
+			// Only the compilations whose build compiles it. A multi-targeted project can leave a file out of
+			// one framework and compile it in another, and a file added where the build leaves it out reports
+			// errors the build does not have.
+			var compiling = owners.Where(project => Compiles(project, path)).ToArray();
+
+			if (compiling.Length == 0)
 			{
 				// Once. The file stays untracked for as long as it stays out of the project, and
 				// repeating the notice on every read afterwards would bury everything else.
 				if (!_declined.Contains(path))
 				{
 					update.Declined.Add(path);
-					notInTheBuild.Add(path);
+					notInTheBuild.Add(new NewFileResult.Outside(path, owners.Max(project => Why(project, path))));
 				}
 
 				continue;
@@ -284,10 +296,10 @@ public sealed class DiskSynchronizer
 			var text = await TryReadAsync(path, cancellationToken);
 			if (text is null) continue;
 
-			// Every project whose directory holds it, not just one. A multi-targeted project is
-			// several projects over one file, and a file missing from all but the first would report
-			// errors for the frameworks it was left out of.
-			foreach (var project in owners)
+			// Every compilation that compiles it, not just one. A multi-targeted project is several
+			// projects over one file, and a file missing from all but the first would report errors
+			// for the frameworks it was left out of.
+			foreach (var project in compiling)
 			{
 				var id = DocumentId.CreateNewId(project.Id, Path.GetFileName(path));
 
@@ -336,19 +348,30 @@ public sealed class DiskSynchronizer
 	/// already holds. Called only where the snapshot was adopted along with the write, since that is
 	/// what makes the two agree.
 	/// </para>
+	/// <para>
+	/// A source file the mutation wrote and left out of the snapshot was left out because its project's build does
+	/// not compile it, and the mutation said so. It counts as reported, so the next read does not find it on disk
+	/// and say it again as a file that has just appeared.
+	/// </para>
 	/// </summary>
 	public void AcceptSelfWrites(IReadOnlyCollection<string> paths)
 	{
 		if (paths.Count == 0) return;
 
 		var written = paths.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 		foreach (var (id, tracked) in _documents.ToArray())
 		{
-			if (!written.Contains(Path.GetFullPath(tracked.Path))) continue;
+			var path = Path.GetFullPath(tracked.Path);
+			covered.Add(path);
+
+			if (!written.Contains(path)) continue;
 
 			_documents[id] = tracked with { Stamp = FileStamp.For(tracked.Path) };
 		}
+
+		foreach (var path in written.Where(path => IsSource(path) && !covered.Contains(path))) _declined.Add(path);
 	}
 
 	/// <summary>
@@ -582,7 +605,20 @@ public sealed class DiskSynchronizer
 		return relative.Split(SeparatorChars, StringSplitOptions.RemoveEmptyEntries);
 	}
 
-	private bool Globs(Project project)
+	/// <summary>
+	/// Whether <paramref name="project"/>'s build compiles <paramref name="path"/>: its evaluated globs match it, or
+	/// its project file names it. A project that was not evaluated is taken at its text's word on whether it globs.
+	/// </summary>
+	private bool Compiles(Project project, string path) =>
+		(Sources.For(project) is { } globs ? globs.Matches(path) : TextGlobs(project)) || Lists(project, path);
+
+	/// <summary>
+	/// Why <paramref name="project"/> leaves out a file it does not compile: its evaluation's answer, else, for a
+	/// project the load could not evaluate, that it names its files -- the only way its text leaves one out.
+	/// </summary>
+	private LeftOut Why(Project project, string path) => Sources.For(project)?.Why(path) ?? LeftOut.Unnamed;
+
+	private bool TextGlobs(Project project)
 	{
 		if (project.FilePath is not { Length: > 0 } file) return true;
 
@@ -606,7 +642,7 @@ public sealed class DiskSynchronizer
 
 	/// <summary>
 	/// Whether a project that lists its files names this one, which puts it in the build however it got
-	/// onto disk. Read fresh rather than cached with <see cref="Globs"/>, since naming a file is the edit a
+	/// onto disk. Read fresh rather than cached with <see cref="TextGlobs"/>, since naming a file is the edit a
 	/// listing project gets most, and it is asked only of a file that has appeared beside one.
 	/// </summary>
 	private static bool Lists(Project project, string path)

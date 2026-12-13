@@ -13,11 +13,12 @@ namespace RoseMcp.Worker;
 /// compilation nobody has.
 /// </para>
 /// <para>
-/// A parse and not a build, for the same reason <c>SolutionResolver</c> reads project lists that way:
-/// this runs on the read barrier, and paying a design-time build to answer it would cost more than
-/// the answer is worth. It follows that a property set in an imported file rather than in the project
-/// is not seen -- so the answer is only used to <em>decline</em> to guess, never to overrule
-/// something known.
+/// The project's evaluated <c>Compile</c> globs answer whether it globs, wherever the load evaluated it
+/// (<see cref="SourceItems"/>); this text is what answers for a project it could not. A parse and not a
+/// build, for the same reason <c>SolutionResolver</c> reads project lists that way: this runs on the read
+/// barrier, and paying for an evaluation there would cost more than the answer is worth. It follows that a
+/// property set in an imported file rather than in the project is not seen -- so the answer is only used to
+/// <em>decline</em> to guess, never to overrule something known.
 /// </para>
 /// </summary>
 public static class ProjectItemStyle
@@ -29,6 +30,11 @@ public static class ProjectItemStyle
 	/// projects do and because the alternative failure is worse: declining to add a file that really
 	/// is compiled leaves every answer about it wrong in a way that looks exactly like an answer
 	/// about code with no problems.
+	/// </para>
+	/// <para>
+	/// An SDK is named in any of three spellings -- the attribute on <c>Project</c>, an <c>Sdk</c> element,
+	/// an <c>Import</c> carrying an <c>Sdk</c> attribute -- or imported by path: a <c>&lt;Project&gt;</c> that
+	/// imports a wrapper SDK's <c>Sdk.props</c> gets the default globs through it, as one naming the SDK does.
 	/// </para>
 	/// </summary>
 	public static bool GlobsSourceFiles(string projectFileText)
@@ -43,12 +49,10 @@ public static class ProjectItemStyle
 			var root = XDocument.Parse(projectFileText).Root;
 			if (root is null) return true;
 
-			// Three spellings of the same thing: the attribute on Project, an Sdk element, and an
-			// Import carrying an Sdk attribute. Any of them brings the default globs with it.
 			if (root.Attribute("Sdk") is not null) return true;
 
 			return root.Descendants().Any(element =>
-				element.Name.LocalName == "Sdk" || element.Attribute("Sdk") is not null);
+				element.Name.LocalName == "Sdk" || element.Attribute("Sdk") is not null || ImportsSdkProps(element));
 		}
 		catch (System.Xml.XmlException)
 		{
@@ -114,6 +118,12 @@ public static class ProjectItemStyle
 	/// that answer no to it. A name it cannot read is a name it does not count, so where it is wrong it
 	/// reports as outside the build a file that is in it, which is the cautious way round.
 	/// </para>
+	/// <para>
+	/// A condition is the same: whether one holds is evaluation's to say, so a name under one -- on the item,
+	/// its group, or a <c>Choose</c> -- does not count, and a <c>Remove</c> under one still takes the name back.
+	/// Counted, a name only one framework's condition puts in would place the file in every framework's
+	/// compilation.
+	/// </para>
 	/// </summary>
 	/// <param name="projectFileText">The project file's text.</param>
 	/// <param name="projectDirectory">The directory the project file is in, which its paths are relative to.</param>
@@ -140,7 +150,7 @@ public static class ProjectItemStyle
 
 			var compiles = root.Descendants().Where(element => element.Name.LocalName == "Compile").ToArray();
 
-			return compiles.Any(element => Names(element.Attribute("Include")?.Value))
+			return compiles.Any(element => !Conditional(element) && Names(element.Attribute("Include")?.Value))
 				&& !compiles.Any(element => Names(element.Attribute("Remove")?.Value));
 		}
 		catch (System.Xml.XmlException)
@@ -148,6 +158,25 @@ public static class ProjectItemStyle
 			return false;
 		}
 	}
+
+	/// <summary>
+	/// Whether only a condition puts <paramref name="element"/> in: it, or something it sits in, carries a
+	/// non-empty <c>Condition</c>, or it is inside a <c>Choose</c>, whose <c>Otherwise</c> carries none and is
+	/// conditional all the same.
+	/// </summary>
+	private static bool Conditional(XElement element) =>
+		element.AncestorsAndSelf().Any(scope =>
+			scope.Name.LocalName == "Choose" || !string.IsNullOrWhiteSpace(scope.Attribute("Condition")?.Value));
+
+	/// <summary>
+	/// Whether <paramref name="element"/> is an <c>Import</c> of a file called <c>Sdk.props</c>, the name an MSBuild
+	/// SDK gives the file that brings in its properties and, for a .NET SDK, its default items. Matched on the file
+	/// name alone, since the path to it is usually a property only evaluation can expand.
+	/// </summary>
+	private static bool ImportsSdkProps(XElement element) =>
+		element.Name.LocalName == "Import"
+			&& element.Attribute("Project")?.Value is { } imported
+			&& string.Equals(Path.GetFileName(imported.Replace('\\', '/')), "Sdk.props", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Whether a property is set to false anywhere in the text. Matched textually rather than by

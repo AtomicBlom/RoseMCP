@@ -56,7 +56,7 @@ public static class AddFileService
 
 		var project = listed.Length > 0
 			? snapshot.Solution.GetDocument(listed[0])!.Project
-			: Owner(snapshot.Solution, path, request.Project);
+			: Owner(snapshot.Solution, snapshot.Sources, path, request.Project);
 
 		// From the repository and the files around the new one, never from the code: composed for a tool
 		// argument, that is LF whatever the repository uses.
@@ -105,22 +105,43 @@ public static class AddFileService
 			solution = solution.WithDocumentText(other, await solution.GetDocument(id)!.GetTextAsync(cancellationToken));
 		}
 
+		// In the build when a compilation of the project file compiles it, or the project names the file itself: a
+		// project that lists its files compiles the ones it lists, whether or not they were on disk when it loaded.
+		// The globs are the evaluation's where there was one, which sees an SDK imported through another file and a
+		// Remove in an import; the project's text answers only for a project never evaluated.
+		var projectText = await ProjectTextAsync(project, cancellationToken);
+		var named = Path.GetDirectoryName(project.FilePath) is { } directory && ProjectItemStyle.Lists(projectText, directory, path);
+		var placedCompiles = listed.Length > 0 || named || Compiles(snapshot.Sources, project, projectText, path);
+
+		// A new file goes into each other compilation of the project file whose build compiles it, with the
+		// same text: one left without it reports errors for its framework that the build does not have.
+		Project[] alsoCompiling = listed.Length == 0 ? [.. AlsoCompiling(snapshot, project, projectText, named, path)] : [];
+
+		var written = await solution.GetDocument(id)!.GetTextAsync(cancellationToken);
+
+		foreach (var other in alsoCompiling)
+		{
+			var name = Path.GetFileName(path);
+			solution = solution.AddDocument(DocumentId.CreateNewId(other.Id, name), name, written, Folders(other, path), path);
+		}
+
+		var inTheBuild = placedCompiles || alsoCompiling.Length > 0;
+
 		progress?.Report(request.Apply ? "Writing to disk" : "Building the diff", 70);
 
 		// A file that is not there yet, so nothing already there was asked to change.
 		await edit.WriteAsync(solution, Asked.Nothing, cancellationToken);
 
-		if (request.Verify) progress?.Report("Compiling to see what the file did", 80);
+		// Compiled only where a compilation of the build includes it. A file the build leaves out is out of the
+		// snapshot this call keeps, so what compiling it found would describe a build nobody has, and
+		// rose_diagnostics afterwards, reading that snapshot, would show none of it.
+		if (inTheBuild)
+		{
+			if (request.Verify) progress?.Report("Compiling to see what the file did", 80);
 
-		await edit.VerifyAsync(
-			path, EditVerification.ScopeFor(solution, path, reaches: null, request.VerifyScope), [path], cancellationToken);
-
-		// In the build when the project globs its directory or names the file itself: a project that
-		// lists its files compiles the ones it lists, whether or not they were on disk when it loaded.
-		var projectText = await ProjectTextAsync(project, cancellationToken);
-		var inTheBuild = ProjectItemStyle.GlobsSourceFiles(projectText)
-			|| listed.Length > 0
-			|| (Path.GetDirectoryName(project.FilePath) is { } directory && ProjectItemStyle.Lists(projectText, directory, path));
+			await edit.VerifyAsync(
+				path, EditVerification.ScopeFor(solution, path, reaches: null, request.VerifyScope), [path], cancellationToken);
+		}
 
 		// Read off the solution the file was written from, so a literal is named against the line it
 		// ends up on rather than the line the caller wrote it at.
@@ -128,7 +149,9 @@ public static class AddFileService
 
 		var importsAdded = ResolvedImports.Report(imports);
 
-		notices.AddRange(Notices(request, imports, inTheBuild, project, rewrote, literalEndings));
+		var leftOut = inTheBuild ? (LeftOut?)null : snapshot.Sources.For(project)?.Why(path) ?? LeftOut.Unnamed;
+
+		notices.AddRange(Notices(request, imports, leftOut, project, rewrote, literalEndings));
 
 		if (DefaultLayout(rules, Path.GetFileName(path)) is { } defaulted) notices.Add(defaulted);
 
@@ -155,7 +178,13 @@ public static class AddFileService
 			Notices = notices,
 		};
 
-		return new MutationResult<AddFileResult>(result, request.Apply ? solution : null);
+		// The file was placed to work out its namespace and imports and to compile it as its project would, but a
+		// compilation whose build leaves it out does not keep it: kept, every file beside it would see what it
+		// declares while the build does not. The write leaves it on disk, and the session counts it as already
+		// reported rather than as a file that has just appeared.
+		var adopted = placedCompiles ? solution : solution.RemoveDocument(id);
+
+		return new MutationResult<AddFileResult>(result, request.Apply ? adopted : null);
 	}
 
 	/// <summary>
@@ -203,11 +232,9 @@ public static class AddFileService
 	/// for every file in it and refuse the ordinary case.
 	/// </para>
 	/// </summary>
-	private static Project Owner(Solution solution, string path, string? named)
+	private static Project Owner(Solution solution, SourceItems sources, string path, string? named)
 	{
-		// The first of several only where they are one project file loaded per framework, which share
-		// the file and compile it alike.
-		if (named is { Length: > 0 }) return ProjectNames.Resolve(solution, named)[0];
+		if (named is { Length: > 0 }) return Compiling(ProjectNames.Resolve(solution, named), sources, path);
 
 		var containing = solution.Projects
 			.Where(project => project.FilePath is { Length: > 0 } && Contains(Path.GetDirectoryName(project.FilePath)!, path))
@@ -235,9 +262,46 @@ public static class AddFileService
 		}
 
 		// The deepest-nested project wins nothing here, because there is only one. Several
-		// compilations of it are multi-targeting, and the first serves for placing a file.
-		return containing[0];
+		// compilations of it are multi-targeting.
+		return Compiling(containing, sources, path);
 	}
+
+	/// <summary>
+	/// Of one project file's compilations, the first whose evaluated build compiles <paramref name="path"/>, else
+	/// the first.
+	/// <para>
+	/// A multi-targeted project can leave a file out of one framework and compile it in another -- a platform's
+	/// folder, removed for every framework but that platform's. Placed in a compilation that leaves it out, the
+	/// file's imports are worked out against references it never builds with: an unresolved platform type is
+	/// "fixed" with an unrelated type of the same name from whatever namespace this framework does have.
+	/// </para>
+	/// </summary>
+	private static Project Compiling(IReadOnlyList<Project> compilations, SourceItems sources, string path) =>
+		compilations.FirstOrDefault(project => sources.For(project)?.Matches(path) == true) ?? compilations[0];
+
+	/// <summary>
+	/// The compilations of <paramref name="project"/>'s project file besides <paramref name="project"/> itself that
+	/// compile <paramref name="path"/>: every one where the project's text names the file, else each framework of a
+	/// multi-targeted project whose evaluated globs reach it, or, for one that was not evaluated, every framework
+	/// where the project's text says it globs.
+	/// </summary>
+	private static IEnumerable<Project> AlsoCompiling(
+		WorkspaceSnapshot snapshot,
+		Project project,
+		string projectText,
+		bool named,
+		string path) =>
+		snapshot.Solution.Projects.Where(other =>
+			other.Id != project.Id
+				&& string.Equals(other.FilePath, project.FilePath, StringComparison.OrdinalIgnoreCase)
+				&& (named || Compiles(snapshot.Sources, other, projectText, path)));
+
+	/// <summary>
+	/// Whether <paramref name="project"/>'s globs take in <paramref name="path"/>: its evaluated ones, else, for a
+	/// project the load could not evaluate, whatever its text says about globbing at all.
+	/// </summary>
+	private static bool Compiles(SourceItems sources, Project project, string projectText, string path) =>
+		sources.For(project) is { } evaluated ? evaluated.Matches(path) : ProjectItemStyle.GlobsSourceFiles(projectText);
 
 	/// <summary>
 	/// The solution's file name, for a refusal that is only true of this solution: a path outside every
@@ -569,12 +633,13 @@ public static class AddFileService
 
 	/// <summary>
 	/// What adding a file has to say that no other writing tool does. Everything about the write and
-	/// the compile comes from <see cref="EditPipeline.Report"/>, which runs after this.
+	/// the compile comes from <see cref="EditPipeline.Report"/>, which runs after this. <c>leftOut</c> is why the
+	/// project's build leaves the file out, and null where it compiles it.
 	/// </summary>
 	private static IEnumerable<string> Notices(
 		AddFileRequest request,
 		ResolvedImports.Imports imports,
-		bool inTheBuild,
+		LeftOut? leftOut,
 		Project project,
 		string? rewrote,
 		string? literalEndings)
@@ -585,11 +650,23 @@ public static class AddFileService
 		if (rewrote is { } rewritten) yield return rewritten;
 		if (literalEndings is { } endings) yield return endings;
 
-		if (!inTheBuild)
+		const string Unseen = "Nothing here can see it until then, and nothing compiled it: a compilation that does not "
+			+ "include it reports no problems with it at all.";
+
+		switch (leftOut)
 		{
-			yield return $"{project.Name} lists the files it compiles rather than globbing them, so this file is "
-				+ "not in the build until the project names it. Nothing here can see it until then, and a "
-				+ "compilation that does not include it reports no problems with it at all.";
+			case LeftOut.Excluded:
+				yield return $"{project.Name}'s Compile items leave this file out -- an Exclude or a Remove matches "
+					+ $"it -- so it is not in the build until they let it in. {Unseen}";
+				break;
+			case LeftOut.Unreached:
+				yield return $"None of {project.Name}'s Compile globs reaches this file's folder, so it is not in the "
+					+ $"build until the project names it. Add it to the project file. {Unseen}";
+				break;
+			case LeftOut.Unnamed:
+				yield return $"{project.Name} lists the files it compiles rather than globbing them, so this file is "
+					+ $"not in the build until the project names it. Add it to the project file. {Unseen}";
+				break;
 		}
 
 		foreach (var line in imports.Ambiguous) yield return line;

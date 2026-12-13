@@ -12,8 +12,11 @@ namespace RoseMcp.UnitTests;
 /// at once -- which is why the order is pinned source by source here rather than through the tools.
 /// <para>
 /// A test that expects nothing to be declared gives its project an .editorconfig saying
-/// <c>root = true</c> and nothing else, so no .editorconfig above the temporary directory on the
-/// machine running it can answer in its place.
+/// <c>root = true</c> and nothing else, on disk as well as given, and every sandbox is the top of a
+/// repository of its own. The layout reads the disk above a file for an .editorconfig the project was
+/// not given and for the repository whose attributes give its line ending, so without both, an
+/// .editorconfig or a repository above the temporary directory on the machine running these tests
+/// answers in place of the sandbox.
 /// </para>
 /// </summary>
 public sealed class LayoutTests
@@ -44,7 +47,7 @@ public sealed class LayoutTests
 	[Test]
 	public async Task Takes_the_ending_gitattributes_gives_where_editorconfig_says_nothing()
 	{
-		using var sandbox = Sandbox.Create().Given(NothingDeclared).Repository("* text=auto eol=crlf\n");
+		using var sandbox = Sandbox.Create().Given(NothingDeclared).Attributes("* text=auto eol=crlf\n");
 		var document = sandbox.Document("A.cs", "class A\n{\n\tint a;\n}\n");
 
 		var rules = await Whitespace.RulesForAsync(document, Token);
@@ -56,7 +59,7 @@ public sealed class LayoutTests
 	[Test]
 	public async Task Takes_the_ending_editorconfig_declares_over_the_one_gitattributes_gives()
 	{
-		using var sandbox = Sandbox.Create().Given("root = true\n[*.cs]\nend_of_line = lf\n").Repository("* eol=crlf\n");
+		using var sandbox = Sandbox.Create().Given("root = true\n[*.cs]\nend_of_line = lf\n").Attributes("* eol=crlf\n");
 		var document = sandbox.Document("A.cs", "class A\r\n{\r\n}\r\n");
 
 		var rules = await Whitespace.RulesForAsync(document, Token);
@@ -154,7 +157,6 @@ public sealed class LayoutTests
 
 		using var sandbox = Sandbox.Create()
 			.Given(Outer)
-			.OnDisk(".editorconfig", Outer)
 			.OnDisk("Rules/.editorconfig", "[*.cs]\nindent_style = tab\n");
 
 		var rules = await Whitespace.RulesForAsync(sandbox.Document("Rules/A.cs", "class A\r\n{\r\n}\r\n"), Token);
@@ -262,9 +264,15 @@ public sealed class LayoutTests
 		private readonly ProjectId _project = ProjectId.CreateNewId();
 		private Solution _solution;
 
+		/// <summary>
+		/// A sandbox at <paramref name="root"/>, which is also the top of a repository of its own: the line ending git
+		/// gives a file is read from the attributes of the nearest repository above it, and one the machine keeps above
+		/// the temporary directory would otherwise decide it.
+		/// </summary>
 		private Sandbox(string root)
 		{
 			Root = root;
+			Directory.CreateDirectory(System.IO.Path.Combine(root, ".git"));
 			_solution = _workspace.CurrentSolution.AddProject(ProjectInfo.Create(
 				_project, VersionStamp.Default, "P", "P", LanguageNames.CSharp, filePath: System.IO.Path.Combine(root, "P.csproj")));
 		}
@@ -278,9 +286,15 @@ public sealed class LayoutTests
 		public string Path(string relative) =>
 			System.IO.Path.Combine(Root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar));
 
-		/// <summary>An .editorconfig the project was given, as the design-time build gives one to a project it has described.</summary>
+		/// <summary>
+		/// An .editorconfig the project was given, on disk where it says it is. The design-time build gives a project the
+		/// files it finds above a source it compiles, so a file given is always a file there, and the walk that looks for
+		/// files a project lacks reads whether one says <c>root = true</c> from the disk. Given and not written, it would
+		/// hide nothing above the temporary directory from that walk.
+		/// </summary>
 		public Sandbox Given(string editorConfig)
 		{
+			OnDisk(".editorconfig", editorConfig);
 			_solution = _solution.AddAnalyzerConfigDocument(
 				DocumentId.CreateNewId(_project), ".editorconfig", SourceText.From(editorConfig), filePath: Path(".editorconfig"));
 
@@ -297,13 +311,8 @@ public sealed class LayoutTests
 			return this;
 		}
 
-		/// <summary>A repository around the project, whose attributes say what they say.</summary>
-		public Sandbox Repository(string attributes)
-		{
-			Directory.CreateDirectory(Path(".git"));
-
-			return OnDisk(".gitattributes", attributes);
-		}
+		/// <summary>The attributes of the sandbox's repository, which say what they say.</summary>
+		public Sandbox Attributes(string attributes) => OnDisk(".gitattributes", attributes);
 
 		public Document Document(string relative, string text)
 		{

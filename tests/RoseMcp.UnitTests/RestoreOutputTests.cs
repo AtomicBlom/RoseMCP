@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using static RoseMcp.Worker.RestoreRunner;
 
 namespace RoseMcp.UnitTests;
@@ -176,6 +177,142 @@ public sealed class RestoreOutputTests
 	}
 
 	/// <summary>
+	/// A project that restores under <c>artifacts/</c> -- <c>UseArtifactsOutput</c>, or a
+	/// <c>BaseIntermediateOutputPath</c> outside the project folder -- has nothing in its own <c>obj/</c>, so its
+	/// output is found only where MSBuild's evaluation says restore writes it, and judged there as anywhere else.
+	/// </summary>
+	[Test]
+	public void An_assets_file_restore_wrote_outside_the_project_is_found_where_the_evaluation_puts_it()
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var project = StageArtifactsProject(root, "Lib");
+
+			HasNoRestoreOutput(project.File, _ => project.Assets).ShouldBeTrue("restore has not written there yet");
+
+			StageAssets(Path.GetDirectoryName(project.Assets)!, assets: "{}", cache: Cache(success: true));
+
+			HasNoRestoreOutput(project.File).ShouldBeTrue("nothing is in its own obj/, and nothing says where else to look");
+			HasNoRestoreOutput(project.File, _ => project.Assets).ShouldBeFalse();
+			HasNoRestoreOutput(project.File, _ => null).ShouldBeTrue("an evaluation that could not say is no evidence");
+
+			File.WriteAllText(project.Cache, Cache(success: false));
+
+			HasNoRestoreOutput(project.File, _ => project.Assets).ShouldBeTrue("the cache beside it records the restore failing");
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Nearly every project keeps its assets file in its own <c>obj/</c>, where a directory listing finds it. Asking
+	/// where the evaluation puts it can cost an evaluation, so only a project with nothing there is asked about, and
+	/// a solution laid out the usual way pays for none.
+	/// </summary>
+	[Test]
+	public void Only_a_project_with_nothing_in_its_own_obj_is_asked_where_else_restore_wrote()
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var asked = new List<string>();
+			var usual = StageProject(root, "App", assets: "{}", cache: Cache(success: true));
+			var elsewhere = StageArtifactsProject(root, "Lib");
+			StageAssets(Path.GetDirectoryName(elsewhere.Assets)!, assets: "{}", cache: Cache(success: true));
+
+			string? AssetsFileOf(string project)
+			{
+				asked.Add(project);
+				return elsewhere.Assets;
+			}
+
+			HasNoRestoreOutput(usual.File, AssetsFileOf).ShouldBeFalse();
+			asked.ShouldBeEmpty("its own obj/ answered");
+
+			HasNoRestoreOutput(elsewhere.File, AssetsFileOf).ShouldBeFalse();
+			asked.ShouldBe([elsewhere.File]);
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// The load's restore asks the same of a project restoring under <c>artifacts/</c>: once restore has written
+	/// there, the project is restored -- no unrestored reason, though restore reported success -- and the next load
+	/// finds output newer than its inputs and does not restore again.
+	/// </summary>
+	[Test]
+	public async Task A_project_restoring_outside_its_folder_is_restored_and_needs_no_restore_after(CancellationToken cancellationToken)
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var solution = Path.Combine(root.FullName, "Shop.slnx");
+			File.WriteAllText(solution, "<Solution />");
+
+			var project = StageArtifactsProject(root, "Lib");
+			File.SetLastWriteTimeUtc(project.File, DateTime.UtcNow.AddMinutes(-10));
+
+			var restores = 0;
+			var runner = new RestoreRunner(
+				NullLogger<RestoreRunner>.Instance,
+				(_, _) =>
+				{
+					restores++;
+					StageAssets(Path.GetDirectoryName(project.Assets)!, assets: "{}", cache: Cache(success: true));
+
+					return Task.FromResult((0, "Restored."));
+				},
+				EachBudget,
+				TimeProvider.System);
+
+			var first = await runner.EnsureRestoredAsync(solution, [project.File], skip: false, cancellationToken, assetsFileOf: _ => project.Assets);
+
+			(first.Ran, first.Succeeded).ShouldBe((true, true));
+			first.Unrestored.ShouldBeEmpty();
+			WorkspaceStatusReporter.UnrestoredReason(first).ShouldBeNull();
+
+			var second = await runner.EnsureRestoredAsync(solution, [project.File], skip: false, cancellationToken, assetsFileOf: _ => project.Assets);
+
+			second.Ran.ShouldBeFalse(second.Reason);
+			restores.ShouldBe(1);
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A name an edit leaves unresolved in a project restoring under <c>artifacts/</c> is the edit's, once the load has
+	/// said where that project's output is; found nowhere, the same name reads as a missing restore's.
+	/// </summary>
+	[Test]
+	public void A_project_whose_output_the_load_found_elsewhere_owns_its_unresolved_names()
+	{
+		var root = Directory.CreateTempSubdirectory("rosemcp-restore-");
+		try
+		{
+			var project = StageArtifactsProject(root, "Lib");
+			StageAssets(Path.GetDirectoryName(project.Assets)!, assets: "{}", cache: Cache(success: true));
+
+			var found = new Dictionary<string, string>(PathComparer) { [project.File] = project.Assets };
+
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], [], found).ShouldBeFalse();
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], [], Nowhere).ShouldBeTrue();
+		}
+		finally
+		{
+			root.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// A project whose own restore failed at the load can still hold the assets file of a restore that once worked,
 	/// naming packages that are gone, so the probe finds output and its unresolved names would read as its code's.
 	/// The restore report's word for it is what makes them restore's, matched by the project's path; and even then
@@ -191,9 +328,9 @@ public sealed class RestoreOutputTests
 
 			HasNoRestoreOutput(project.File).ShouldBeFalse("the old output is still there");
 
-			DiagnosticsService.AreRestores(project.File, ["CS0246"], []).ShouldBeFalse();
-			DiagnosticsService.AreRestores(project.File, ["CS0246"], [project.File]).ShouldBeTrue();
-			DiagnosticsService.AreRestores(project.File, ["CS1503"], [project.File]).ShouldBeFalse();
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], [], Nowhere).ShouldBeFalse();
+			DiagnosticsService.AreRestores(project.File, ["CS0246"], [project.File], Nowhere).ShouldBeTrue();
+			DiagnosticsService.AreRestores(project.File, ["CS1503"], [project.File], Nowhere).ShouldBeFalse();
 		}
 		finally
 		{
@@ -215,13 +352,32 @@ public sealed class RestoreOutputTests
 			var core = StageProject(root.CreateSubdirectory("Core"), "Tests", assets: "{}", cache: Cache(success: true));
 			var shop = StageProject(root.CreateSubdirectory("Shop"), "Tests", assets: "{}", cache: Cache(success: true));
 
-			DiagnosticsService.AreRestores(core.File, ["CS0246"], [shop.File]).ShouldBeFalse("Shop's Tests failed, not Core's");
-			DiagnosticsService.AreRestores(shop.File, ["CS0246"], [shop.File]).ShouldBeTrue();
+			DiagnosticsService.AreRestores(core.File, ["CS0246"], [shop.File], Nowhere).ShouldBeFalse("Shop's Tests failed, not Core's");
+			DiagnosticsService.AreRestores(shop.File, ["CS0246"], [shop.File], Nowhere).ShouldBeTrue();
 		}
 		finally
 		{
 			root.Delete(recursive: true);
 		}
+	}
+
+	/// <summary>What a load knows where it evaluated no project: nowhere to look but each project's own <c>obj/</c>.</summary>
+	private static readonly IReadOnlyDictionary<string, string> Nowhere = new Dictionary<string, string>();
+
+	/// <summary>
+	/// A project laid out as <c>UseArtifactsOutput</c> lays it out: no <c>obj/</c> in its folder, and its restore output
+	/// under <c>artifacts/obj/&lt;name&gt;/</c> beside it, where nothing is written until a test writes it.
+	/// </summary>
+	private static (string File, string Assets, string Cache) StageArtifactsProject(DirectoryInfo root, string name)
+	{
+		var directory = Directory.CreateDirectory(Path.Combine(root.FullName, name));
+
+		var file = Path.Combine(directory.FullName, $"{name}.csproj");
+		File.WriteAllText(file, "<Project />");
+
+		var output = Path.Combine(root.FullName, "artifacts", "obj", name);
+
+		return (file, Path.Combine(output, "project.assets.json"), Path.Combine(output, "project.nuget.cache"));
 	}
 
 	private static string Cache(bool success) =>

@@ -156,7 +156,7 @@ public static class EditVerification
 		foreach (var project in errors.GroupBy(entry => entry.Project, StringComparer.Ordinal))
 		{
 			var path = ProjectNames.Resolve(before.Solution, project.Key)[0].FilePath;
-			if (DiagnosticsService.AreRestores(path, project.Select(entry => entry.Id), before.RestoreFailed)) restores.Add(project.Key);
+			if (DiagnosticsService.AreRestores(path, project.Select(entry => entry.Id), before.RestoreFailed, before.AssetsFiles)) restores.Add(project.Key);
 		}
 
 		return restores;

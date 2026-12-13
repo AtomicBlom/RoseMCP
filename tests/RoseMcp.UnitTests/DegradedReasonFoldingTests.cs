@@ -331,6 +331,5 @@ public sealed class DegradedReasonFoldingTests
 			StubbedClassCount = markupFiles,
 			UnresolvedTypes = unresolved ?? [],
 			Skipped = [],
-			CodeBehindCount = markupFiles,
 		};
 }

@@ -86,6 +86,9 @@ Read before changing analyzer loading, `RoseMcp.XamlStubs`, or anything handing 
   calls an `InitializeComponent` or a named element that is not there, and there are no false errors
   to warn about. The worker counts the classes the project's own source declares
   (`XamlCompiledElsewhere.Declaring`), and `xaml-no-dialect` is raised only where that is more than none.
+  A count nobody worked out is null, not zero, and keeps the reason: a default of zero would turn the
+  warning off for every report built on a path that never asked. Markup naming no class has a count of
+  none without a compilation, and the worker sets it so.
 - **Never hand Roslyn a custom `AnalyzerReference`.** Its serializer switches on the concrete type --
   `AnalyzerFileReference`, `AnalyzerImageReference`, and an interface nested inside an internal class
   -- and throws `Unexpected value` on everything else. It checksums a project's analyzer references

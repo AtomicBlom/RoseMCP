@@ -209,6 +209,39 @@ public sealed class WriteResultTests
 	}
 
 	/// <summary>
+	/// A rename names the places it reports in sentences of their own -- <c>file:line:column</c> and what follows --
+	/// rather than in path fields, and every one of those lists names its files the way the changed files do: its
+	/// conflicts, the ambiguous uses it renamed, and the ones it left.
+	/// </summary>
+	[Test]
+	public void A_renames_places_are_named_relative_to_the_session()
+	{
+		var session = Absolute("repo");
+		var file = Absolute("repo", "src", "Rules.cs");
+		var named = Path.Combine("src", "Rules.cs");
+
+		var result = new RenameResult
+		{
+			Workspace = Path.Combine(session, "App.slnx"),
+			WorkspaceKey = "App-00000000",
+			Revision = 1,
+			OldName = "Lock",
+			NewName = "DoorLock",
+			Applied = true,
+			ChangedFiles = [new ChangedFile { FilePath = file, Lines = "7" }],
+			Conflicts = [$"{file}:7:16: CS0101: m"],
+			AmbiguousUses = [$"{file}:7:16 (System.Threading.Lock)"],
+			AmbiguousUsesLeft = [$"{file}:9:16 (Library.Vaults.Lock)"],
+		};
+
+		var relative = WritePaths.Relative(result, session);
+
+		relative.Conflicts.ShouldBe([$"{named}:7:16: CS0101: m"]);
+		relative.AmbiguousUses.ShouldBe([$"{named}:7:16 (System.Threading.Lock)"]);
+		relative.AmbiguousUsesLeft.ShouldBe([$"{named}:9:16 (Library.Vaults.Lock)"]);
+	}
+
+	/// <summary>
 	/// Every write result type is one the relativising knows the fields of. A type it does not know would
 	/// go out with its own path fields absolute, and nothing would say so.
 	/// </summary>

@@ -97,6 +97,8 @@ public static class WritePaths
 			RenameResult rename => rename with
 			{
 				Conflicts = Prose(rename.Conflicts, root),
+				AmbiguousUses = Prose(rename.AmbiguousUses, root),
+				AmbiguousUsesLeft = Prose(rename.AmbiguousUsesLeft, root),
 				XamlMentions = [.. rename.XamlMentions.Select(mention => mention with { FilePath = Of(mention.FilePath, root) })],
 			},
 			_ => common,

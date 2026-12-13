@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- System.Threading.Lock arrives in net9.0, and ImplicitUsings imports System.Threading, so Entities.Lock
+         is ambiguous in the net10.0 build and binds plainly in the net8.0 one. net8.0 first, so the framework
+         a name resolves to is the one that sees no ambiguity. -->
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

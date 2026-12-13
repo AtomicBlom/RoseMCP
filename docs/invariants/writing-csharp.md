@@ -12,11 +12,51 @@ Read before changing anything that emits or rewrites source under `src/RoseMcp.W
 - **A rename takes the uses an ambiguity left unbound.** A type named like one an implicit using
   brings in -- `Lock`, beside `System.Threading.Lock` -- makes every use of it `CS0104`, and renaming
   it is the usual way out. Roslyn's renamer takes only what binds to the symbol, and those uses bind
-  to nothing, so it leaves them; once the rename lands each one is no longer ambiguous and binds to
-  the other candidate, which can compile, so the rename made to fix the ambiguity retargets the code
-  instead. `RenameService` finds them before renaming, while the ambiguity still names the symbol as
-  a candidate, renames them with it, and lists them in `ambiguousUses`, since which one each was meant
+  to nothing, so it leaves them; once the rename lands the renamed type is no longer a candidate, and
+  where one other is left each use binds to it, which can compile, so the rename made to fix the
+  ambiguity retargets the code instead. `RenameService` finds them before renaming, while the ambiguity still names the type as a
+  candidate, renames them with it, and lists them in `ambiguousUses`, since which one each was meant
   to name is the caller's to check.
+  - Only a use whose other candidates all come from referenced assemblies is renamed. A framework type
+    arriving after the solution's own is what makes this ambiguity in code that compiled before, so
+    that use was written against the solution's type. Where another candidate is declared in the
+    solution too, nothing says which of the two a use meant, and renaming it would be a guess: it keeps
+    the old name and is listed in `ambiguousUsesLeft`, which also takes a use the renamer had already
+    changed into something other than the new name, rather than writing over it.
+  - Only a type's name is looked for. A member two interfaces both bring in (`CS0229`) binds to nothing
+    as ambiguously, but which of the two a use meant is a coin flip, and the search reads every token
+    of every document that can see what is renamed, which for a local is all of them.
+  - It is looked for under every framework of a multi-targeted project and in every project depending
+    on any of them. A name resolves to one framework's type, and a framework older than the other
+    candidate sees no ambiguity at all, so a search from there finds nothing exactly where the newer
+    frameworks, and the projects referencing them, break. A file several frameworks compile is one
+    file: each use is listed once, and every copy of a changed file is given the changes any copy
+    made, since `SolutionWriter` writes it once from whichever copy it meets first. The copies are
+    compared by the text each leaves in a region, not change by change: Roslyn reports a copy the
+    renamer rewrote as `Door` inserted before `Lock`, and one edited here as `Lock` replaced by
+    `DoorLock`, so comparing the changes calls one edit a disagreement.
+  - An attribute written without its suffix is a use too, and so is a `cref`. Beside a framework type
+    a cref binds to the solution's own, so the renamer takes it, but between two of the solution's own
+    types it binds to nothing, and it lies in trivia, which a walk of the tokens skips unless asked.
+- **A rename's conflicts are the errors it introduces.** Roslyn's renamer works out which conflicts
+  it could not resolve and returns the solution anyway; neither they nor an annotation marking them
+  reach the public API, so a scan of the result finds none even for a type renamed to a name its
+  namespace already holds (`CS0101`), and reports `conflicts: []` on a rename that does not compile.
+  `RenameService` compiles before and after instead: the declarations of each project the rename
+  changed, where a clash can be reported on either of the two declarations, and the files it changed.
+  - An error still where an error of the same id was is that error, whatever its message now names.
+    An ambiguity between three types, one renamed away, is an ambiguity between the other two: its
+    message names a different pair, and matching on the message reports an error the rename did not
+    bring in. An error on a line the rename rewrote has nowhere to be followed to, so it is matched by
+    its message with both names taken out, since a message naming the type names it by either.
+  - Positions are followed through the rename's own text changes, not a diff of the lines, and only
+    in files that had an error before. A diff compares every line between the first change and the
+    last with every other, so a long file renamed near both ends costs the square of its length.
+  - Only errors are compared, so a use that binds to another symbol of the new name and still
+    compiles is not a conflict, and nothing that says what `conflicts` covers may imply otherwise.
+    Method bodies of files the rename did not change are not compiled either -- an import that now
+    brings in a second type of the new name breaks one -- since that is every project that can see the
+    type compiled twice for one rename.
 - **Whatever writes C# has to end formatted.** Roslyn's formatter honours `.editorconfig` but only
   rewrites the trivia it has reason to touch, so a file it reindents comes out with mixed line
   endings -- which IDE0055 then fails the build over. `Whitespace` is the second pass that fixes

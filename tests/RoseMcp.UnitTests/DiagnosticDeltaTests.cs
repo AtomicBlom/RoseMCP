@@ -122,6 +122,49 @@ public sealed class DiagnosticDeltaTests
 		TextMovement.Of(ShellPath, Before, rewritten).Map(ShellPath, 7, 18).ShouldBeNull();
 	}
 
+	/// <summary>
+	/// A rename changes a name near the top of a long file and near the bottom. Diffing the lines between compares
+	/// each with every other -- for this file a table of a hundred million entries -- while the rename's own changes
+	/// say where every line went in one pass.
+	/// </summary>
+	[Test]
+	public void Follows_a_long_file_changed_near_both_ends_from_its_changes_alone()
+	{
+		var before = SourceText.From(string.Join("\n", Enumerable.Range(1, 10_000).Select(line => $"\tLock Field{line};")));
+		TextChange[] changes = [Renamed(before, line: 2), Renamed(before, line: 9_999)];
+		_ = before.Lines.Count;
+
+		var allocated = GC.GetAllocatedBytesForCurrentThread();
+		var movement = TextMovement.Of(ShellPath, before, changes);
+		var cost = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+		cost.ShouldBeLessThan(1_000_000);
+		movement.Map(ShellPath, 1, 2).ShouldBe(((int, int)?)(1, 2));
+		movement.Map(ShellPath, 2, 2).ShouldBeNull();
+		movement.Map(ShellPath, 5_000, 2).ShouldBe(((int, int)?)(5_000, 2));
+		movement.Map(ShellPath, 9_999, 2).ShouldBeNull();
+		movement.Map(ShellPath, 10_000, 2).ShouldBe(((int, int)?)(10_000, 2));
+	}
+
+	/// <summary>A change that puts a line in moves every line below it, read off the change as the diff finds it.</summary>
+	[Test]
+	public void Moves_the_lines_below_a_change_that_adds_one_as_the_diff_does()
+	{
+		var change = new TextChange(new TextSpan(Before.Lines[6].End, 0), "\n\tvoid Added() { }");
+		var read = TextMovement.Of(ShellPath, Before, new[] { change });
+		var diffed = TextMovement.Of(ShellPath, Before, Before.WithChanges(change));
+
+		foreach (var line in new[] { 1, 3, 8, 9 })
+		{
+			read.Map(ShellPath, line, 18).ShouldBe(diffed.Map(ShellPath, line, 18), $"line {line}");
+		}
+
+		read.Map(ShellPath, 8, 18).ShouldBe(((int, int)?)(9, 18));
+	}
+
+	private static TextChange Renamed(SourceText text, int line) =>
+		new(new TextSpan(text.Lines[line - 1].Start + 1, "Lock".Length), "DoorLock");
+
 	private static SourceText Insert(SourceText text, int line, string inserted)
 	{
 		var at = text.Lines[line - 1].EndIncludingLineBreak;

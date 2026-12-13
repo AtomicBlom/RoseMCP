@@ -14,27 +14,27 @@ public sealed class SourceItemsTests
 	public void A_compilation_of_a_multi_targeted_project_answers_with_its_frameworks_globs()
 	{
 		var sources = Sources(
-			project: new CompileGlobs(true, _ => GlobReach.Matched),
-			frameworks: new() { ["net10.0"] = new CompileGlobs(true, _ => GlobReach.Excluded), ["net9.0"] = new CompileGlobs(true, _ => GlobReach.Matched) });
+			project: new ItemGlobs(true, _ => GlobReach.Matched),
+			frameworks: new() { ["net10.0"] = new ItemGlobs(true, _ => GlobReach.Excluded), ["net9.0"] = new ItemGlobs(true, _ => GlobReach.Matched) });
 
 		using var workspace = new AdhocWorkspace();
 		var ten = Add(workspace, "App(net10.0)");
 		var nine = Add(workspace, "App(net9.0)");
 
-		sources.For(ten)!.Matches("Any.cs").ShouldBeFalse("net10.0's own evaluation removes it");
-		sources.For(nine)!.Matches("Any.cs").ShouldBeTrue();
+		sources.For(ten)!.Compile.Matches("Any.cs").ShouldBeFalse("net10.0's own evaluation removes it");
+		sources.For(nine)!.Compile.Matches("Any.cs").ShouldBeTrue();
 	}
 
 	[Test]
 	public void A_project_targeting_one_framework_answers_with_its_own_globs()
 	{
-		var sources = Sources(project: CompileGlobs.Listing, frameworks: []);
+		var sources = Sources(project: ItemGlobs.Listing, frameworks: []);
 
 		using var workspace = new AdhocWorkspace();
 		var globs = sources.For(Add(workspace, "App"));
 
 		globs.ShouldNotBeNull();
-		globs.Globs.ShouldBeFalse("its evaluation named every file it compiles");
+		globs.Compile.Globs.ShouldBeFalse("its evaluation named every file it compiles");
 	}
 
 	/// <summary>
@@ -48,7 +48,7 @@ public sealed class SourceItemsTests
 	[Arguments(GlobReach.Unreached, false, LeftOut.Unnamed)]
 	public void A_file_left_out_is_left_out_for_where_the_globs_leave_it(GlobReach reach, bool globs, LeftOut why)
 	{
-		new CompileGlobs(globs, _ => reach).Why("Any.cs").ShouldBe(why);
+		new ItemGlobs(globs, _ => reach).Why("Any.cs").ShouldBe(why);
 	}
 
 	/// <summary>
@@ -60,9 +60,9 @@ public sealed class SourceItemsTests
 	[Test]
 	public void A_framework_whose_evaluation_failed_has_no_answer()
 	{
-		var evaluated = new CompileGlobs(true, _ => GlobReach.Matched);
+		var evaluated = Compiling(new ItemGlobs(true, _ => GlobReach.Matched));
 		var sources = From(
-			own: CompileGlobs.Listing,
+			own: EvaluatedItems.Listing,
 			named: ["netstandard2.0", "net10.0-windows"],
 			frameworks: new() { ["netstandard2.0"] = evaluated });
 
@@ -80,13 +80,13 @@ public sealed class SourceItemsTests
 	[Test]
 	public void A_single_named_framework_answers_for_the_project_or_nothing_does()
 	{
-		var evaluated = new CompileGlobs(true, _ => GlobReach.Matched);
+		var evaluated = Compiling(new ItemGlobs(true, _ => GlobReach.Matched));
 
 		using var workspace = new AdhocWorkspace();
 		var project = Add(workspace, "App");
 
-		From(CompileGlobs.Listing, ["net10.0"], new() { ["net10.0"] = evaluated }).For(project).ShouldBeSameAs(evaluated);
-		From(CompileGlobs.Listing, ["net10.0"], []).For(project).ShouldBeNull("its one framework failed to evaluate");
+		From(EvaluatedItems.Listing, ["net10.0"], new() { ["net10.0"] = evaluated }).For(project).ShouldBeSameAs(evaluated);
+		From(EvaluatedItems.Listing, ["net10.0"], []).For(project).ShouldBeNull("its one framework failed to evaluate");
 		From(evaluated, [], []).For(project).ShouldBeSameAs(evaluated, "a project naming no framework answers itself");
 	}
 
@@ -99,17 +99,20 @@ public sealed class SourceItemsTests
 		SourceItems.None.For(Add(workspace, "App")).ShouldBeNull();
 	}
 
-	private static SourceItems Sources(CompileGlobs project, Dictionary<string, CompileGlobs> frameworks) =>
+	private static SourceItems Sources(ItemGlobs project, Dictionary<string, ItemGlobs> frameworks) =>
 		new(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
 		{
-			[ProjectFile] = new ProjectSources(project, frameworks),
+			[ProjectFile] = new ProjectSources(Compiling(project), frameworks.ToDictionary(pair => pair.Key, pair => Compiling(pair.Value))),
 		});
 
-	private static SourceItems From(CompileGlobs own, string[] named, Dictionary<string, CompileGlobs> frameworks) =>
+	private static SourceItems From(EvaluatedItems own, string[] named, Dictionary<string, EvaluatedItems> frameworks) =>
 		new(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
 		{
 			[ProjectFile] = ProjectSources.From(own, named, frameworks),
 		});
+
+	/// <summary>An evaluation with <paramref name="globs"/> as its Compile items and no additional files.</summary>
+	private static EvaluatedItems Compiling(ItemGlobs globs) => new(globs, ItemGlobs.Listing);
 
 	private static Project Add(AdhocWorkspace workspace, string name) =>
 		workspace.AddProject(ProjectInfo.Create(

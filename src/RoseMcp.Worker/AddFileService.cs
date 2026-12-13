@@ -149,7 +149,7 @@ public static class AddFileService
 
 		var importsAdded = ResolvedImports.Report(imports);
 
-		var leftOut = inTheBuild ? (LeftOut?)null : snapshot.Sources.For(project)?.Why(path) ?? LeftOut.Unnamed;
+		var leftOut = inTheBuild ? (LeftOut?)null : snapshot.Sources.For(project)?.Compile.Why(path) ?? LeftOut.Unnamed;
 
 		notices.AddRange(Notices(request, imports, leftOut, project, rewrote, literalEndings));
 
@@ -277,7 +277,7 @@ public static class AddFileService
 	/// </para>
 	/// </summary>
 	private static Project Compiling(IReadOnlyList<Project> compilations, SourceItems sources, string path) =>
-		compilations.FirstOrDefault(project => sources.For(project)?.Matches(path) == true) ?? compilations[0];
+		compilations.FirstOrDefault(project => sources.For(project)?.Compile.Matches(path) == true) ?? compilations[0];
 
 	/// <summary>
 	/// The compilations of <paramref name="project"/>'s project file besides <paramref name="project"/> itself that
@@ -301,7 +301,7 @@ public static class AddFileService
 	/// project the load could not evaluate, whatever its text says about globbing at all.
 	/// </summary>
 	private static bool Compiles(SourceItems sources, Project project, string projectText, string path) =>
-		sources.For(project) is { } evaluated ? evaluated.Matches(path) : ProjectItemStyle.GlobsSourceFiles(projectText);
+		sources.For(project) is { } evaluated ? evaluated.Compile.Matches(path) : ProjectItemStyle.GlobsSourceFiles(projectText);
 
 	/// <summary>
 	/// The solution's file name, for a refusal that is only true of this solution: a path outside every

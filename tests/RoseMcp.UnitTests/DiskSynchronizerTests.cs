@@ -202,7 +202,7 @@ public sealed class DiskSynchronizerTests
 		await File.WriteAllTextAsync(tree.ProjectPath, """<Project><Import Project="..\Wrapper.props" /></Project>""", token);
 
 		var synchronizer = new DiskSynchronizer();
-		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, new CompileGlobs(true, _ => GlobReach.Matched)), token);
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, new ItemGlobs(true, _ => GlobReach.Matched)), token);
 
 		var written = tree.PathTo("App", "Readout.cs");
 		await File.WriteAllTextAsync(written, "class Readout;", token);
@@ -247,7 +247,7 @@ public sealed class DiskSynchronizerTests
 		using var tree = LoadedTree.Create(["Program.cs"]);
 
 		var source = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Source");
-		var globs = new CompileGlobs(
+		var globs = new ItemGlobs(
 			true, path => path.StartsWith(source, StringComparison.OrdinalIgnoreCase) ? GlobReach.Matched : GlobReach.Unreached);
 
 		var synchronizer = new DiskSynchronizer();
@@ -288,16 +288,218 @@ public sealed class DiskSynchronizerTests
 	}
 
 	/// <summary>Globs taking in everything in the project's folder but <c>Drafts</c>, which a <c>Remove</c> takes out.</summary>
-	private static CompileGlobs ExcludingDrafts(LoadedTree tree)
+	private static ItemGlobs ExcludingDrafts(LoadedTree tree)
 	{
 		var drafts = Path.Combine(Path.GetDirectoryName(tree.ProjectPath)!, "Drafts");
 
-		return new CompileGlobs(
+		return new ItemGlobs(
 			true, path => path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase) ? GlobReach.Excluded : GlobReach.Matched);
 	}
 
+	/// <summary>
+	/// A file a project's evaluated <c>AdditionalFiles</c> globs reach -- a page a generator turns into code -- joins
+	/// the project as an additional document when it appears, so the generator sees it without a reload.
+	/// </summary>
+	[Test]
+	public async Task A_file_the_evaluated_additional_globs_reach_joins_as_an_additional_document()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, Viewing()), token);
+
+		var written = tree.PathTo("App", "Views", "Shell.view");
+		Directory.CreateDirectory(Path.GetDirectoryName(written)!);
+		await File.WriteAllTextAsync(written, "<Shell />", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBe([written]);
+		absorbed.NotInTheBuild.ShouldBeEmpty();
+		absorbed.Solution.Projects.Single().AdditionalDocuments.Select(document => document.FilePath).ShouldBe([written]);
+		absorbed.Solution.Projects.Single().Documents.Select(document => document.FilePath).ShouldNotContain(written);
+	}
+
+	/// <summary>
+	/// A file no project takes in -- a readme beside the source -- is neither added nor reported, since being outside
+	/// every compilation is what such a file is for.
+	/// </summary>
+	[Test]
+	public async Task A_file_no_project_takes_in_is_left_alone_without_a_word()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var readme = tree.PathTo("App", "README.md");
+		var judged = new JudgedCount(readme);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, judged.Viewing()), token);
+
+		await File.WriteAllTextAsync(readme, "# App", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+		synchronizer.Commit(absorbed.Tracker);
+		var again = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBeEmpty();
+		absorbed.NotInTheBuild.ShouldBeEmpty();
+		again.Added.ShouldBeEmpty();
+		absorbed.Solution.Projects.Single().AdditionalDocuments.ShouldBeEmpty();
+		judged.Count.ShouldBe(1, "a file nothing took is settled, and the next read does not judge it again");
+	}
+
+	/// <summary>
+	/// A settled file that goes away is forgotten, so a tree whose files come and go does not leave a path behind for
+	/// each one; one written there again is judged again, as any file appearing after the load is.
+	/// </summary>
+	[Test]
+	public async Task A_settled_file_that_goes_away_is_forgotten()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var capture = tree.PathTo("App", "capture.log");
+		var judged = new JudgedCount(capture);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, judged.Viewing()), token);
+
+		await File.WriteAllTextAsync(capture, "first", token);
+		synchronizer.Commit((await synchronizer.AbsorbNewAsync(tree.Solution, [], token)).Tracker);
+
+		File.Delete(capture);
+		synchronizer.Commit((await synchronizer.AbsorbNewAsync(tree.Solution, [], token)).Tracker);
+
+		await File.WriteAllTextAsync(capture, "second", token);
+		synchronizer.Commit((await synchronizer.AbsorbNewAsync(tree.Solution, [], token)).Tracker);
+
+		judged.Count.ShouldBe(2, "the read that found it gone forgot it, so the one that found it back judged it");
+	}
+
+	/// <summary>
+	/// A project the design-time build filled with nothing -- its build failed -- has judged none of the files on disk,
+	/// so a page already there is the project's on its merits, as a source file already there is.
+	/// </summary>
+	[Test]
+	public async Task A_project_the_build_left_empty_takes_the_files_already_there()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create();
+
+		var page = tree.PathTo("App", "Views", "Shell.view");
+		Directory.CreateDirectory(Path.GetDirectoryName(page)!);
+		await File.WriteAllTextAsync(page, "<Shell />", token);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, Viewing()), token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBe([page]);
+		absorbed.Solution.Projects.Single().AdditionalDocuments.Select(document => document.FilePath).ShouldBe([page]);
+	}
+
+	/// <summary>
+	/// An additional file absorbed into a project that makes item metadata visible to the compiler carries the
+	/// metadata its evaluation gives it, where analyzers and source generators read it: the options for that file.
+	/// A second file adds its own section beside the first rather than replacing it.
+	/// </summary>
+	[Test]
+	public async Task An_absorbed_additional_file_shows_generators_the_metadata_the_build_gives_it()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var items = new EvaluatedItems(
+			new ItemGlobs(true, _ => GlobReach.Matched),
+			new ItemGlobs(true, path => path.EndsWith(".view", StringComparison.OrdinalIgnoreCase) ? GlobReach.Matched : GlobReach.Unreached)
+			{
+				Metadata = path => new Dictionary<string, string>
+				{
+					["build_metadata.AdditionalFiles.SourceItemType"] = "ViewMarkup",
+					["build_metadata.AdditionalFiles.Page"] = Path.GetFileNameWithoutExtension(path),
+				},
+			});
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, items), token);
+
+		var shell = tree.PathTo("App", "Views", "Shell.view");
+		var menu = tree.PathTo("App", "Views", "Menu.view");
+		Directory.CreateDirectory(Path.GetDirectoryName(shell)!);
+		await File.WriteAllTextAsync(shell, "<Shell />", token);
+		await File.WriteAllTextAsync(menu, "<Menu />", token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+		var project = absorbed.Solution.Projects.Single();
+
+		string? Shown(string path, string key)
+		{
+			var file = project.AnalyzerOptions.AdditionalFiles.Single(text => text.Path == path);
+			return project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GetOptions(file).TryGetValue(key, out var value) ? value : null;
+		}
+
+		Shown(shell, "build_metadata.AdditionalFiles.SourceItemType").ShouldBe("ViewMarkup");
+		Shown(shell, "build_metadata.AdditionalFiles.Page").ShouldBe("Shell");
+		Shown(menu, "build_metadata.AdditionalFiles.Page").ShouldBe("Menu");
+	}
+
+	/// <summary>
+	/// An evaluation like <see cref="Viewing"/> that counts how often it is asked whether one path is an additional
+	/// file, which is how often that path is judged.
+	/// </summary>
+	private sealed class JudgedCount(string watched)
+	{
+		/// <summary>How many times <c>watched</c> has been judged.</summary>
+		public int Count { get; private set; }
+
+		/// <summary>Every source file compiled, every <c>.view</c> file taken as an additional file.</summary>
+		public EvaluatedItems Viewing() => new(
+			new ItemGlobs(true, _ => GlobReach.Matched),
+			new ItemGlobs(true, path =>
+			{
+				if (string.Equals(path, watched, StringComparison.OrdinalIgnoreCase)) Count++;
+
+				return path.EndsWith(".view", StringComparison.OrdinalIgnoreCase) ? GlobReach.Matched : GlobReach.Unreached;
+			}));
+	}
+
+	/// <summary>
+	/// A file the globs reach that was already on disk when the solution loaded, and that the load did not give the
+	/// project, was left out by the build -- a <c>Remove</c> the globs do not carry -- and stays out.
+	/// </summary>
+	[Test]
+	public async Task A_file_on_disk_at_load_stays_as_the_load_left_it()
+	{
+		var token = TestContext.Current!.Execution.CancellationToken;
+		using var tree = LoadedTree.Create(["Program.cs"]);
+
+		var draft = tree.PathTo("App", "Views", "Draft.view");
+		Directory.CreateDirectory(Path.GetDirectoryName(draft)!);
+		await File.WriteAllTextAsync(draft, "<Draft />", token);
+
+		var synchronizer = new DiskSynchronizer();
+		synchronizer.Reset(tree.Solution, tree.SolutionPath, Evaluated(tree, Viewing()), token);
+
+		var absorbed = await synchronizer.AbsorbNewAsync(tree.Solution, [], token);
+
+		absorbed.Added.ShouldBeEmpty();
+		absorbed.Solution.Projects.Single().AdditionalDocuments.ShouldBeEmpty();
+	}
+
+	/// <summary>An evaluation that globs every source file and takes every <c>.view</c> file as an additional file.</summary>
+	private static EvaluatedItems Viewing() => new(
+		new ItemGlobs(true, _ => GlobReach.Matched),
+		new ItemGlobs(true, path => path.EndsWith(".view", StringComparison.OrdinalIgnoreCase) ? GlobReach.Matched : GlobReach.Unreached));
+
 	/// <summary>Every project evaluated, importing nothing, with <paramref name="globs"/> as its Compile items.</summary>
-	private static EvaluationInputs Evaluated(LoadedTree tree, CompileGlobs globs) =>
+	private static EvaluationInputs Evaluated(LoadedTree tree, ItemGlobs globs) =>
+		Evaluated(tree, new EvaluatedItems(globs, ItemGlobs.Listing));
+
+	/// <summary>Every project evaluated, importing nothing, with <paramref name="items"/> as what it hands the compiler.</summary>
+	private static EvaluationInputs Evaluated(LoadedTree tree, EvaluatedItems items) =>
 		new(
 			new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
 			{
@@ -306,7 +508,7 @@ public sealed class DiskSynchronizerTests
 			[],
 			sources: new SourceItems(new Dictionary<string, ProjectSources>(StringComparer.OrdinalIgnoreCase)
 			{
-				[tree.ProjectPath] = new ProjectSources(globs, new Dictionary<string, CompileGlobs>()),
+				[tree.ProjectPath] = new ProjectSources(items, new Dictionary<string, EvaluatedItems>()),
 			}));
 
 	/// <summary>Every project evaluated, importing nothing.</summary>

@@ -1,7 +1,11 @@
+using System.Text;
+
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 using RoseMcp.Solutions;
+using RoseMcp.Worker.Xaml;
 
 namespace RoseMcp.Worker;
 
@@ -68,8 +72,32 @@ public sealed class DiskSynchronizer
 	private readonly HashSet<string> _excludedByBuild = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
-	/// Which source files each project compiles, from the evaluation the solution loaded with: what decides whether
-	/// a file appearing in a project's folder joins it, and which of a multi-targeted project's compilations it joins.
+	/// Files other than source that no project takes as an additional file: every one on disk when the solution
+	/// loaded, which the design-time build has already judged, and every one found since that nothing took.
+	/// <para>
+	/// What a project takes in is fixed until it evaluates again, which is a reload and clears this, so a file is
+	/// judged once. Without it a read would match every readme, image and log in the tree against every project's
+	/// globs, on every read.
+	/// </para>
+	/// </summary>
+	private readonly HashSet<string> _settled = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// The projects given XAML stub generation, whose markup the loader found on disk because the design-time build
+	/// does not report it. A page written into one after the load is found the same way.
+	/// </summary>
+	private readonly HashSet<ProjectId> _stubbed = [];
+
+	/// <summary>
+	/// Whether any project takes in additional files a read could find appearing: one whose evaluation globs them,
+	/// or one given XAML stubs. Without one, a walk looks at source files alone.
+	/// </summary>
+	private bool _takesAdditionalFiles;
+
+	/// <summary>
+	/// Which files each project hands the compiler, from the evaluation the solution loaded with: what decides whether a
+	/// file appearing in a project's folder joins it, as a source or an additional file, and which of a multi-targeted
+	/// project's compilations it joins.
 	/// </summary>
 	public SourceItems Sources { get; private set; } = SourceItems.None;
 
@@ -118,6 +146,8 @@ public sealed class DiskSynchronizer
 		_globs.Clear();
 		_declined.Clear();
 		_excludedByBuild.Clear();
+		_settled.Clear();
+		_stubbed.Clear();
 		Sources = inputs.Sources;
 
 		foreach (var project in solution.Projects)
@@ -125,6 +155,8 @@ public sealed class DiskSynchronizer
 			Track(project.Documents, TrackedDocumentKind.Source);
 			Track(project.AdditionalDocuments, TrackedDocumentKind.Additional);
 			Track(project.AnalyzerConfigDocuments, TrackedDocumentKind.AnalyzerConfig);
+
+			if (CarriesXamlStubs(project)) _stubbed.Add(project.Id);
 
 			if (project.FilePath is not { Length: > 0 } projectFile) continue;
 
@@ -145,6 +177,8 @@ public sealed class DiskSynchronizer
 
 		foreach (var import in inputs.Files) TrackStructural(import);
 
+		_takesAdditionalFiles = Sources.AnyAdditionalFiles || _stubbed.Count > 0;
+
 		NoteBuildExclusions(solution, cancellationToken);
 
 		_anyUnevaluated = inputs.Unevaluated.Count > 0;
@@ -152,21 +186,24 @@ public sealed class DiskSynchronizer
 
 	/// <summary>
 	/// Records the source files the load left out of every project, which needs every document
-	/// tracked first, so nothing still in the snapshot is read as having been left out.
+	/// tracked first, so nothing still in the snapshot is read as having been left out, and settles
+	/// every other file on disk, which the load has already judged.
 	/// <para>
-	/// A project the design-time build filled with no documents is skipped. It has no opinion to
-	/// record, and taking its silence for exclusion would leave a project whose build failed unable
-	/// to absorb any new file at all -- trading a wrong answer about six attributes for a wrong
-	/// answer about every file written into that project afterwards.
+	/// A project the design-time build filled with no documents is skipped, for a file of either kind. It has
+	/// no opinion to record, and taking its silence for exclusion would leave a project whose build failed unable
+	/// to absorb any new file at all -- trading a wrong answer about six attributes for a wrong answer about every
+	/// file written into that project afterwards, and every page whose generator never sees it.
 	/// </para>
 	/// </summary>
 	private void NoteBuildExclusions(Solution solution, CancellationToken cancellationToken)
 	{
 		foreach (var path in Untracked(solution, cancellationToken))
 		{
-			var owners = Owners(solution, path);
+			var judged = Owners(solution, path).Any(project => project.Documents.Any());
+			if (!judged) continue;
 
-			if (owners.Any(project => project.Documents.Any())) _excludedByBuild.Add(path);
+			if (IsSource(path)) _excludedByBuild.Add(path);
+			else _settled.Add(path);
 		}
 	}
 
@@ -241,6 +278,13 @@ public sealed class DiskSynchronizer
 	/// directory, which is exactly what the SDK's default globs compile, and a refusal to claim
 	/// anything for a project that lists its files instead.
 	/// </para>
+	/// <para>
+	/// A file other than source joins as an additional document where a project takes it in as one:
+	/// its evaluated <c>AdditionalFiles</c> globs match it, or it is markup the loader would have given
+	/// a project's XAML stubs. That is a source generator's input, and a page whose markup the
+	/// generator never sees leaves its code-behind reporting <c>InitializeComponent</c> and every
+	/// named element as undefined -- errors the build does not have, cleared only by a reload.
+	/// </para>
 	/// </summary>
 	public async Task<NewFileResult> AbsorbNewAsync(
 		Solution solution,
@@ -256,10 +300,41 @@ public sealed class DiskSynchronizer
 		var update = new DiskTrackerUpdate();
 		var added = new List<string>();
 		var notInTheBuild = new List<NewFileResult.Outside>();
+		var markup = new Dictionary<ProjectId, IReadOnlySet<string>>();
 
 		foreach (var path in Untracked(solution, cancellationToken))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
+
+			if (!IsSource(path))
+			{
+				if (_settled.Contains(path)) continue;
+
+				var taking = Owners(solution, path).Where(project => TakesAsAdditional(project, path, markup)).ToArray();
+				if (taking.Length == 0)
+				{
+					update.Settled.Add(path);
+					continue;
+				}
+
+				var stamped = FileStamp.For(path);
+
+				var additional = await TryReadAsync(path, cancellationToken);
+				if (additional is null) continue;
+
+				foreach (var project in taking)
+				{
+					var id = DocumentId.CreateNewId(project.Id, Path.GetFileName(path));
+
+					solution = solution.AddAdditionalDocument(id, Path.GetFileName(path), additional, Folders(project, path), path);
+					update.Tracked.Add(new TrackedDocument(id, path, TrackedDocumentKind.Additional, stamped));
+
+					solution = await ShowMetadataAsync(solution, project, path, cancellationToken);
+				}
+
+				added.Add(path);
+				continue;
+			}
 
 			// Left out by the build itself, and silently: the exclusion was in place before anyone
 			// asked, so it describes the project's ordinary shape rather than a file somebody has
@@ -461,6 +536,11 @@ public sealed class DiskSynchronizer
 			_declined.Add(path);
 		}
 
+		foreach (var path in update.Settled)
+		{
+			_settled.Add(path);
+		}
+
 		foreach (var path in update.Awaited)
 		{
 			_absentBuildFiles.Add(path);
@@ -468,7 +548,8 @@ public sealed class DiskSynchronizer
 	}
 
 	/// <summary>
-	/// Source files on disk that no document covers.
+	/// Source files on disk that no document covers, and, where a project takes in additional files, every other
+	/// file no document covers that has not been settled.
 	/// <para>
 	/// Found by walking the project directories rather than by trusting the watcher, for exactly the
 	/// reason the rest of this class stats rather than trusts it: a dropped or late event has to cost
@@ -482,6 +563,12 @@ public sealed class DiskSynchronizer
 	/// tracked document the sweep already pays. Enumerating a directory returns its entries in bulk,
 	/// so this is the cheaper half of the two.
 	/// </para>
+	/// <para>
+	/// A settled file the walk no longer finds is forgotten, so a tree whose files come and go -- logs, captures,
+	/// anything a tool writes with a fresh name -- does not leave a path behind for each one until the next load. One
+	/// that comes back is judged again, as any file appearing after the load is. A walk that could not read every
+	/// directory forgets nothing, since a file it did not see may still be there.
+	/// </para>
 	/// </summary>
 	private IReadOnlyList<string> Untracked(Solution solution, CancellationToken cancellationToken)
 	{
@@ -489,46 +576,74 @@ public sealed class DiskSynchronizer
 			.Select(document => Path.GetFullPath(document.Path))
 			.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-		var found = new List<string>();
+		var walk = new DirectoryWalk(_takesAdditionalFiles ? "*" : "*.cs", tracked, _settled);
 
 		foreach (var root in Roots(solution))
 		{
-			Walk(root, tracked, found, cancellationToken);
+			walk.Walk(root, cancellationToken);
 		}
 
-		return found;
+		if (walk.ReadEverything) _settled.IntersectWith(walk.Settled);
+
+		return walk.Found;
 	}
 
-	private static void Walk(
-		string directory,
-		HashSet<string> tracked,
-		List<string> found,
-		CancellationToken cancellationToken)
+	/// <summary>
+	/// One walk of the project directories for files no document covers: what it found, the settled files it passed,
+	/// and whether it read every directory it entered.
+	/// </summary>
+	/// <param name="pattern">The files to look at: every file, or only source.</param>
+	/// <param name="tracked">The files a document covers.</param>
+	/// <param name="settled">The files already judged and left out.</param>
+	private sealed class DirectoryWalk(string pattern, HashSet<string> tracked, HashSet<string> settled)
 	{
-		cancellationToken.ThrowIfCancellationRequested();
+		/// <summary>The files no document covers that have not been settled.</summary>
+		public List<string> Found { get; } = [];
 
-		try
+		/// <summary>The settled files the walk found still on disk.</summary>
+		public HashSet<string> Settled { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+		/// <summary>Whether every directory the walk entered could be read.</summary>
+		public bool ReadEverything { get; private set; } = true;
+
+		/// <summary>Walks <paramref name="directory"/> and every folder under it that holds the project's own files.</summary>
+		public void Walk(string directory, CancellationToken cancellationToken)
 		{
-			foreach (var file in Directory.EnumerateFiles(directory, "*.cs"))
+			cancellationToken.ThrowIfCancellationRequested();
+
+			try
 			{
-				var path = Path.GetFullPath(file);
-				if (!tracked.Contains(path)) found.Add(path);
-			}
+				foreach (var file in Directory.EnumerateFiles(directory, pattern))
+				{
+					var path = Path.GetFullPath(file);
 
-			foreach (var child in Directory.EnumerateDirectories(directory))
+					if (tracked.Contains(path)) continue;
+
+					if (settled.Contains(path))
+					{
+						Settled.Add(path);
+						continue;
+					}
+
+					Found.Add(path);
+				}
+
+				foreach (var child in Directory.EnumerateDirectories(directory))
+				{
+					var name = Path.GetFileName(child);
+
+					// Build output holds thousands of files and generated sources that belong to the
+					// compiler rather than to the project, and a dot directory belongs to a tool.
+					if (IgnoredDirectories.Contains(name) || name.StartsWith('.')) continue;
+
+					Walk(child, cancellationToken);
+				}
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
 			{
-				var name = Path.GetFileName(child);
-
-				// Build output holds thousands of files and generated sources that belong to the
-				// compiler rather than to the project, and a dot directory belongs to a tool.
-				if (IgnoredDirectories.Contains(name) || name.StartsWith('.')) continue;
-
-				Walk(child, tracked, found, cancellationToken);
+				// A directory that cannot be read this time is one the next barrier tries again.
+				ReadEverything = false;
 			}
-		}
-		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-		{
-			// A directory that cannot be read this time is one the next barrier tries again.
 		}
 	}
 
@@ -610,13 +725,75 @@ public sealed class DiskSynchronizer
 	/// its project file names it. A project that was not evaluated is taken at its text's word on whether it globs.
 	/// </summary>
 	private bool Compiles(Project project, string path) =>
-		(Sources.For(project) is { } globs ? globs.Matches(path) : TextGlobs(project)) || Lists(project, path);
+		(Sources.For(project) is { } items ? items.Compile.Matches(path) : TextGlobs(project)) || Lists(project, path);
+
+	/// <summary>Whether the loader gave <paramref name="project"/> XAML stub generation.</summary>
+	private static bool CarriesXamlStubs(Project project) => project.AnalyzerReferences
+		.OfType<AnalyzerFileReference>()
+		.Any(reference => string.Equals(Path.GetFileName(reference.FullPath), SolutionLoader.XamlStubsAssembly, StringComparison.OrdinalIgnoreCase));
+
+	/// <summary>
+	/// Whether <paramref name="project"/> takes <paramref name="path"/> in as an additional file: its evaluated
+	/// <c>AdditionalFiles</c> globs match it, or it is markup the loader would have found for the project's XAML
+	/// stubs. The markup is read from the project once per read that needs it, into <paramref name="markup"/>.
+	/// </summary>
+	private bool TakesAsAdditional(Project project, string path, Dictionary<ProjectId, IReadOnlySet<string>> markup)
+	{
+		if (Sources.For(project)?.Additional.Matches(path) == true) return true;
+
+		var isStubbedMarkup = _stubbed.Contains(project.Id)
+			&& string.Equals(Path.GetExtension(path), ".xaml", StringComparison.OrdinalIgnoreCase)
+			&& project.FilePath is { Length: > 0 };
+
+		if (!isStubbedMarkup) return false;
+
+		if (!markup.TryGetValue(project.Id, out var found))
+		{
+			found = XamlItemReader.Read(project.FilePath!).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+			markup[project.Id] = found;
+		}
+
+		return found.Contains(path);
+	}
+
+	/// <summary>
+	/// Shows analyzers and source generators the metadata the build would give <paramref name="path"/>, an additional
+	/// file just absorbed into <paramref name="project"/>, by setting its section of the project's
+	/// <see cref="AbsorbedMetadata"/> config in <paramref name="solution"/>.
+	/// <para>
+	/// The config is never tracked: it has no file on disk, and a sweep would take that for a deletion. Nothing is
+	/// added where the evaluation settled no metadata for the file, which is every project that makes none visible.
+	/// </para>
+	/// </summary>
+	private async Task<Solution> ShowMetadataAsync(
+		Solution solution,
+		Project project,
+		string path,
+		CancellationToken cancellationToken)
+	{
+		var metadata = Sources.For(project)?.Additional.Metadata?.Invoke(path);
+		if (metadata is not { Count: > 0 }) return solution;
+		if (project.FilePath is not { Length: > 0 } projectFile) return solution;
+
+		var configPath = AbsorbedMetadata.PathFor(projectFile);
+		var existing = solution.GetProject(project.Id)?.AnalyzerConfigDocuments
+			.FirstOrDefault(document => string.Equals(document.FilePath, configPath, StringComparison.OrdinalIgnoreCase));
+
+		var current = existing is null ? null : (await existing.GetTextAsync(cancellationToken)).ToString();
+		var text = SourceText.From(AbsorbedMetadata.With(current, path, metadata), Encoding.UTF8);
+
+		if (existing is not null) return solution.WithAnalyzerConfigDocumentText(existing.Id, text);
+
+		var id = DocumentId.CreateNewId(project.Id, AbsorbedMetadata.FileName);
+
+		return solution.AddAnalyzerConfigDocument(id, AbsorbedMetadata.FileName, text, ["obj"], configPath);
+	}
 
 	/// <summary>
 	/// Why <paramref name="project"/> leaves out a file it does not compile: its evaluation's answer, else, for a
 	/// project the load could not evaluate, that it names its files -- the only way its text leaves one out.
 	/// </summary>
-	private LeftOut Why(Project project, string path) => Sources.For(project)?.Why(path) ?? LeftOut.Unnamed;
+	private LeftOut Why(Project project, string path) => Sources.For(project)?.Compile.Why(path) ?? LeftOut.Unnamed;
 
 	private bool TextGlobs(Project project)
 	{

@@ -106,6 +106,43 @@ public sealed class XamlWorkspaceTests(SharedWorkspaces workspaces)
 		content.Text.ShouldContain("Button Cancel;", Case.Sensitive);
 	}
 
+	/// <summary>
+	/// A page written after the load -- its markup and its code-behind together, as anyone adding a page writes
+	/// them -- compiles against its markup on the next read. Found the way the loader found the markup there at
+	/// load, so the stub generator sees it; missed, the code-behind reports <c>InitializeComponent</c> and every
+	/// named element undefined, errors the build does not have, until a reload.
+	/// </summary>
+	[Test]
+	public async Task A_page_written_after_the_load_compiles_against_its_markup()
+	{
+		using var fixture = FixtureSolution.Copy("XamlStub", "XamlStub.slnx");
+		await using var session = await TestSession.OpenAsync(fixture);
+		var cancellation = TestContext.Current!.Execution.CancellationToken;
+
+		await File.WriteAllTextAsync(
+			fixture.Path("XamlStub", "Ui", "Panel.xaml"),
+			"""
+			<UserControl
+				x:Class="Ui.Panel"
+				xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+				xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+				<Button x:Name="Heading" Label="Heading" />
+			</UserControl>
+			""",
+			cancellation);
+
+		await File.WriteAllTextAsync(
+			fixture.Path("XamlStub", "Ui", "Panel.xaml.cs"),
+			"namespace Ui;\r\n\r\npublic sealed partial class Panel\r\n{\r\n\tpublic Panel() => InitializeComponent();\r\n\r\n\tpublic string Caption() => Heading.Label;\r\n}\r\n",
+			cancellation);
+
+		var snapshot = await session.ReadAsync(cancellation);
+		var diagnostics = await new DiagnosticsService(NullLogger<DiagnosticsService>.Instance).AnalyseAsync(
+			snapshot, new DiagnosticsRequest(), cancellation);
+
+		diagnostics.Diagnostics.ShouldBeEmpty();
+	}
+
 	[Test]
 	public async Task Leaves_the_workspace_alone_when_stubs_are_turned_off()
 	{

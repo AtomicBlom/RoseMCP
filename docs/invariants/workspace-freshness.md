@@ -29,6 +29,41 @@ Read before adding or changing a read path, a reload trigger, or the file watche
   the build has them in. The text answers only for a project the load could not evaluate. The
   watcher's list of appearances is still used for one thing: a project or build file appearing, which
   no snapshot can represent and which sends the session round a reload.
+- **A generator's input that appears is absorbed too.** A file other than source joins its project as
+  an additional document where the project's evaluated `AdditionalFiles` globs match it, or where it is
+  markup the loader would have found for the project's XAML stubs. A page whose markup the generator
+  never sees leaves its code-behind reporting `InitializeComponent` and every named element undefined,
+  errors the build does not have, which nothing short of a reload clears. MSBuild's globs stop at an
+  item reference, and a package handing its generator a project's markup writes exactly that --
+  `<AdditionalFiles Include="@(ViewMarkup)" />` beside a glob of its own type, as the SDK does for every
+  type in `AdditionalFileItemNames` -- so `EvaluationInputs` follows a plain reference whose conditions
+  hold to the referenced type's globs; a `Compile` that takes in another type is followed the same way.
+  A file an item names outright, `NativeMethods.txt` or `stylecop.json`, is taken by its name, since
+  the build takes it whether or not it existed when the project loaded.
+  <br>
+  An absorbed additional file also carries the metadata the build would show a generator: each
+  `CompilerVisibleItemMetadata` the project declares, settled from the evaluation's item definitions
+  and the items that take the file in, written into an analyzer config section of its own
+  (`AbsorbedMetadata`) that exists only in the snapshot. A generator that serves one item type picks
+  its files out of `AdditionalFiles` by `build_metadata.AdditionalFiles.SourceItemType`, and a page
+  without it is another package's input to that generator, so nothing is generated for it. That config
+  sits a level below the build's (`global_level = -1`) and names each file as the build does, escaping
+  what a section name gives a meaning to: a build after the file appeared writes a section of its own
+  for it, and two global configs at one level setting one key in one section leave it unset, so the
+  generator would drop the page while the build stays green.
+  <br>
+  What is not followed is a reference with a transform or a separator, a value or a condition written
+  in terms of a file's own metadata (`%(Filename)`), whose metadata is left out while the item is still
+  followed, and a `Remove` of `AdditionalFiles` or of `Compile` after a reference: those answer only at
+  the next load. A project the loader gave no XAML stubs, because it had no markup when it loaded,
+  does not take a page written since for stubs; the stub generator is attached at load. A project's
+  additional files are read under a catch of their own, so one whose items cannot be followed has no
+  additional files to take in until it loads again, and its sources are still judged from its
+  evaluation. A file on disk at load is settled where its project's design-time
+  build has judged it, which a project the build left empty has not, so that project judges its files
+  on their merits as it does its source. One found since that nothing takes is settled once, so a read
+  does not match every readme and image against every project's globs again, and a settled file the
+  walk no longer finds is forgotten.
 - **A branch switch is its files changing, and a write of ours is not somebody else's.** Both are ways
   of paying a full design-time build of every project for nothing. Nothing git does is a reason to
   reload on its own: a switch rewrites working-tree files, and the barrier reads those like any other

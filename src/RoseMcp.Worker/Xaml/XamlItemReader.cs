@@ -83,16 +83,27 @@ public static class XamlItemReader
 	/// <c>**/.*/**</c>, and it matters here more than anywhere: an agent's worktrees sit under <c>.claude</c> and each holds
 	/// a whole copy of the repository, so markup belonging to every other project in it. An excluded folder is not walked
 	/// at all. Wildcards in explicit items are left to this too, rather than reimplementing MSBuild globbing.
+	/// <para>
+	/// A folder that cannot be read is passed over: one a build deletes while this walks it, or a link to one that is
+	/// gone. This runs on the read path as well as at load, where an exception escaping it fails the read that asked
+	/// about a page rather than leaving that one folder's markup for the next.
+	/// </para>
 	/// </summary>
 	private static void Glob(string projectDirectory, string directory, IReadOnlyList<string> excluded, SortedSet<string> found)
 	{
-		foreach (var path in Directory.EnumerateFiles(directory, "*.xaml")) found.Add(Path.GetFullPath(path));
-
-		foreach (var folder in Directory.EnumerateDirectories(directory))
+		try
 		{
-			if (IsExcluded(projectDirectory, folder, excluded)) continue;
+			foreach (var path in Directory.EnumerateFiles(directory, "*.xaml")) found.Add(Path.GetFullPath(path));
 
-			Glob(projectDirectory, folder, excluded, found);
+			foreach (var folder in Directory.EnumerateDirectories(directory))
+			{
+				if (IsExcluded(projectDirectory, folder, excluded)) continue;
+
+				Glob(projectDirectory, folder, excluded, found);
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+		{
 		}
 	}
 
